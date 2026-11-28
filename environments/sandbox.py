@@ -1,0 +1,77 @@
+"""将模型的 Bash 动作转发给本机 Docker 沙箱服务。"""
+
+import re
+import shlex
+from uuid import uuid4
+
+from agent_app.environments import SUBMISSION_MARKER, check_submission
+from agent_app.sandbox.client import SandboxClient, SandboxError
+
+
+class SandboxEnvironment:
+    def __init__(self, port: int, session_id: str | None):
+        if session_id is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", session_id):
+            raise SandboxError("--session-id 需要 1 至 64 个字符，以英文字母或数字开头")
+        self.client = SandboxClient(port)
+        self.session_id = session_id or uuid4().hex
+        self.session_path = f"/sandboxes/{self.session_id}"
+        self.release_on_exit = session_id is None
+        self.open_requested = False
+
+    def start(self) -> None:
+        """在模型调用前申请或复用容器。"""
+        self.open_requested = True
+        status, result = self.client.request("POST", "/sandboxes", {"session_id": self.session_id})
+        if status != 200 or result.get("state") != "ready":
+            detail = result.get("error") or result.get("infrastructure_error") or result.get("state")
+            raise SandboxError(f"沙箱未就绪（HTTP {status}）：{detail}")
+
+    def close(self) -> None:
+        """任务结束后释放本次运行自动申请的沙箱。"""
+        if self.release_on_exit and self.open_requested:
+            status, result = self.client.request("DELETE", self.session_path)
+            if status != 200 or not result.get("released"):
+                detail = result.get("error") or result.get("infrastructure_error")
+                raise SandboxError(f"释放沙箱失败（HTTP {status}）：{detail}")
+
+    def execute(self, action: dict, cwd: str = "") -> dict:
+        """在会话容器里执行一条命令，并转换为模型可读的观察。"""
+        command = action.get("command")
+        if cwd or not isinstance(command, str) or not command.strip() or "\x00" in command:
+            return {"output": "", "returncode": None, "exception_info": "请在 /workspace 提交非空的 Bash 命令"}
+
+        execution_id = uuid4().hex
+        status, result = self.client.execute(self.session_path, execution_id, command)
+        state = result.get("state")
+        detail = result.get("infrastructure_error") or result.get("error")
+        if status in {400, 413}:
+            return {"output": "", "returncode": None, "exception_info": detail or f"HTTP {status}"}
+        if status != 200 or state not in {"succeeded", "failed"}:
+            outcome = ": ".join(str(value) for value in (state, detail) if value)
+            raise SandboxError(f"沙箱命令未完成（HTTP {status}，execution_id={execution_id}）：{outcome}")
+
+        stdout, stderr, returncode = result["stdout"], result["stderr"], result["exit_code"]
+        if stdout.lstrip().startswith(SUBMISSION_MARKER) and not result.get("stdout_truncated"):
+            try:
+                args = shlex.split(command)
+            except ValueError:
+                args = []
+            if args[:2] == ["echo", SUBMISSION_MARKER] or args[:3] == ["printf", r"%s\n", SUBMISSION_MARKER]:
+                check_submission(stdout, returncode)
+        output = stdout
+        if result.get("stdout_truncated"):
+            output += "\n[stdout truncated]\n"
+        if stderr:
+            output += f"\n[stderr]\n{stderr}"
+        if result.get("stderr_truncated"):
+            output += "\n[stderr truncated]\n"
+        return {"output": output, "returncode": returncode, "exception_info": "",
+                "extra": {"execution_id": execution_id, "sandbox_state": state}}
+
+    def get_template_vars(self, **kwargs) -> dict:
+        """告知模型命令执行的位置。"""
+        return {"execution_location": "a Docker sandbox starting in /workspace", **kwargs}
+
+    def serialize(self) -> dict:
+        """记录用于本次任务的沙箱会话。"""
+        return {"info": {"sandbox": {"session_id": self.session_id, "port": self.client.port}}}

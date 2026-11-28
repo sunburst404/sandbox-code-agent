@@ -62,12 +62,17 @@ class LitellmModel:
             litellm.utils.register_model(json.loads(Path(self.config.litellm_model_registry).read_text()))
 
     def _query(self, messages: list[dict[str, str]], **kwargs):
+        model_kwargs = self.config.model_kwargs | kwargs
+        if self.config.model_name.startswith("deepseek/"):
+            # DeepSeek 的思考模式有单独的工具历史协议，先沿用普通工具调用模式。
+            model_kwargs.setdefault("api_base", os.getenv("DEEPSEEK_API_BASE") or "https://api.deepseek.com")
+            model_kwargs["extra_body"] = {"thinking": {"type": "disabled"}, **(model_kwargs.get("extra_body") or {})}
         try:
             return litellm.completion(
                 model=self.config.model_name,
                 messages=messages,
                 tools=[BASH_TOOL],
-                **(self.config.model_kwargs | kwargs),
+                **model_kwargs,
             )
         except litellm.exceptions.AuthenticationError as e:
             e.message += " Set the provider API key in your environment."

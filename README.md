@@ -12,7 +12,7 @@ python3 -m venv .venv
 .venv/bin/agent-app --help
 ```
 
-当前 Agent 的任务入口通过 `--allow-local-shell` 显式启用宿主机命令。下面的 Docker 沙箱服务已经可以独立使用，Agent 转发命令的适配器待接入。
+Agent 默认把模型的 Bash 调用交给本机 Docker 沙箱服务。`--allow-local-shell` 可显式切换到宿主机调试。
 
 ## 启动 Docker 沙箱服务
 
@@ -37,6 +37,22 @@ curl -fsS -X DELETE "$base/sandboxes/demo"
 ```
 
 执行结果包含退出码以及各自最多保留 16 KiB 原始字节的 stdout 和 stderr。容器释放后，SQLite 仍保留执行记录。Python 执行、CSV 上传和报告产物接口也在服务中。
+
+## 运行一次真实模型任务
+
+让沙箱服务继续运行。在另一个 Bash 终端进入仓库根目录。下面以 DeepSeek 为例，把 API Key 输入到终端提示中，输入内容不会回显。
+
+```bash
+read -rs -p 'DeepSeek API Key: ' DEEPSEEK_API_KEY
+echo
+export DEEPSEEK_API_KEY
+.venv/bin/agent-app --model deepseek/deepseek-flash \
+  --task '在沙箱里将 hello 写入 note.txt，再用另一次 Bash 调用读取该文件，并报告工作目录和读到的内容。'
+```
+
+输出会先显示沙箱会话 ID，成功时显示 `状态：Submitted` 和模型提交的答案。这个示例应报告 `/workspace` 和 `hello`。模型请求从 Agent 进程发出，任务命令在容器中运行。服务端口改动时给 Agent 传入 `--sandbox-port`。
+
+默认使用临时会话并在退出时释放容器。如果要在后续命令或下一次任务里访问同一个容器的工作区，传入 `--session-id demo`，容器保留至空闲回收或显式释放。复用会话 ID 会复用仍存活的容器，Agent 每次调用仍开启一次新对话。
 
 ## 测试
 

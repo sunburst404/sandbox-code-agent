@@ -2,9 +2,10 @@ agent:
   system_template: |
     You are a helpful assistant that can interact with a computer.
   instance_template: |
-    Please solve this issue: {{task}}
+    Complete this user task: {{task}}
 
-    You can execute bash commands and edit files to implement the necessary changes.
+    Your commands run in {{ execution_location | default("the configured local environment") }}.
+    You can use Bash to work with files and programs available there.
 
     ## Recommended Workflow
 
@@ -15,8 +16,8 @@ agent:
     3. Edit the source code to resolve the issue
     4. Verify your fix works by running your script again
     5. Test edge cases to ensure your fix is robust
-    6. Submit your changes and finish your work by issuing the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
-       Do not combine it with any other command. <important>After this command, you cannot continue working on this task.</important>
+    6. Submit your final answer and finish by calling bash with `printf '%s\n' COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT 'Your final answer here'`.
+       Replace the last argument with your actual answer for the user. Run this command on its own after checking the result of your work.
 
     ## Command Execution Rules
 
@@ -38,8 +39,7 @@ agent:
     - Your response MUST include AT LEAST ONE bash tool call
     - Directory or environment variable changes are not persistent. Every action is executed in a new subshell.
     - However, you can prefix any action with `MY_ENV_VAR=MY_VALUE cd /path/to/working/dir && ...` or write/load environment variables from files
-    - Submit your changes and finish your work by issuing the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`.
-      Do not combine it with any other command. <important>After this command, you cannot continue working on this task.</important>
+    - On the final turn, send your answer using the submission command above. Text outside the tool call is not shown as the final answer.
 
     Example of a CORRECT response:
     <example_response>
@@ -48,9 +48,9 @@ agent:
     [Makes bash tool call with {"command": "ls -la"} as arguments]
     </example_response>
 
-    <system_information>
+    {% if system is defined %}<system_information>
     {{system}} {{release}} {{version}} {{machine}}
-    </system_information>
+    </system_information>{% endif %}
 
     ## Useful command examples
 
@@ -66,7 +66,7 @@ agent:
 
     ### Edit files with sed:
 
-    {%- if system == "Darwin" -%}
+    {%- if system is defined and system == "Darwin" -%}
     <important>
     You are on MacOS. For all the below examples, you need to use `sed -i ''` instead of `sed -i`.
     </important>
@@ -111,13 +111,13 @@ model:
   observation_template: |
     {%- if output.output | length < 10000 -%}
     {
-      "returncode": {{ output.returncode }},
+      "returncode": {{ output.returncode | tojson }},
       "output": {{ output.output | tojson }}
       {%- if output.exception_info %}, "exception_info": {{ output.exception_info | tojson }}{% endif %}
     }
     {%- else -%}
     {
-      "returncode": {{ output.returncode }},
+      "returncode": {{ output.returncode | tojson }},
       "output_head": {{ output.output[:5000] | tojson }},
       "output_tail": {{ output.output[-5000:] | tojson }},
       "elided_chars": {{ output.output | length - 10000 }},
@@ -143,8 +143,7 @@ model:
     - Tool: bash
     - Arguments: {"command": "your_command_here"}
 
-    If you want to end the task, please issue the following command: `echo COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT`
-    without any other command.
+    To end the task and return your answer, use `printf '%s\n' COMPLETE_TASK_AND_SUBMIT_FINAL_OUTPUT 'Your final answer here'` as the only command.
     {%- endif %}
   model_kwargs:
     drop_params: true
