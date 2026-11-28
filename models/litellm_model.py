@@ -20,6 +20,7 @@ from agent_app.models.utils.anthropic_utils import _reorder_anthropic_thinking_b
 from agent_app.models.utils.cache_control import set_cache_control
 from agent_app.models.utils.openai_multimodal import expand_multimodal_content
 from agent_app.models.utils.retry import retry
+from agent_app.utils.trace import Trace
 
 logger = logging.getLogger("litellm_model")
 
@@ -56,8 +57,9 @@ class LitellmModel:
         KeyboardInterrupt,
     ]
 
-    def __init__(self, *, config_class: Callable = LitellmModelConfig, **kwargs):
+    def __init__(self, *, config_class: Callable = LitellmModelConfig, trace: Trace | None = None, **kwargs):
         self.config = config_class(**kwargs)
+        self.trace = trace
         if self.config.litellm_model_registry and Path(self.config.litellm_model_registry).is_file():
             litellm.utils.register_model(json.loads(Path(self.config.litellm_model_registry).read_text()))
 
@@ -67,8 +69,10 @@ class LitellmModel:
             # DeepSeek 的思考模式有单独的工具历史协议，先沿用普通工具调用模式。
             model_kwargs.setdefault("api_base", os.getenv("DEEPSEEK_API_BASE") or "https://api.deepseek.com")
             model_kwargs["extra_body"] = {"thinking": {"type": "disabled"}, **(model_kwargs.get("extra_body") or {})}
+        if self.trace:
+            self.trace("模型请求", {"model": self.config.model_name, "messages": messages, "tools": [BASH_TOOL]})
         try:
-            return litellm.completion(
+            response = litellm.completion(
                 model=self.config.model_name,
                 messages=messages,
                 tools=[BASH_TOOL],
@@ -77,6 +81,9 @@ class LitellmModel:
         except litellm.exceptions.AuthenticationError as e:
             e.message += " Set the provider API key in your environment."
             raise e
+        if self.trace:
+            self.trace("模型响应", response.model_dump(mode="json", include={"id", "model", "choices", "usage"}))
+        return response
 
     def _prepare_messages_for_api(self, messages: list[dict]) -> list[dict]:
         prepared = [{k: v for k, v in msg.items() if k != "extra"} for msg in messages]

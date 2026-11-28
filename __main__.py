@@ -13,6 +13,7 @@ def main():
     parser.add_argument("--sandbox-port", type=int, default=18089, help="本机沙箱服务端口")
     parser.add_argument("--session-id", help="指定可复用的沙箱会话，任务结束后保留到空闲回收")
     parser.add_argument("--step-limit", type=int, default=20)
+    parser.add_argument("-v", "--verbose", action="store_true", help="显示模型请求、回复和沙箱执行结果")
     args = parser.parse_args()
     if args.step_limit < 1:
         parser.error("--step-limit 必须为正数")
@@ -31,19 +32,22 @@ def main():
     from agent_app.environments.sandbox import SandboxEnvironment
     from agent_app.models.litellm_model import LitellmModel
     from agent_app.sandbox.client import SandboxError
+    from agent_app.utils.trace import terminal_trace
 
     config = yaml.safe_load((package_dir / "config" / "default.yaml").read_text())
     config["agent"]["step_limit"] = args.step_limit
+    trace = terminal_trace if args.verbose else None
     sandbox = None
     try:
         if args.allow_local_shell:
             environment = LocalEnvironment(cwd=str(Path(args.cwd or ".").resolve()), **config.get("environment", {}))
         else:
-            sandbox = environment = SandboxEnvironment(args.sandbox_port, args.session_id)
+            sandbox = environment = SandboxEnvironment(args.sandbox_port, args.session_id, trace=trace)
             sandbox.start()
             print(f"沙箱会话：{sandbox.session_id}", flush=True)
 
-        agent = DefaultAgent(LitellmModel(model_name=args.model, **config.get("model", {})), environment, **config["agent"])
+        model = LitellmModel(model_name=args.model, trace=trace, **config.get("model", {}))
+        agent = DefaultAgent(model, environment, **config["agent"])
         result = agent.run(args.task)
         print(f"状态：{result['exit_status']}\n{result.get('submission', '')}")
         return 0 if result["exit_status"] == "Submitted" else 1

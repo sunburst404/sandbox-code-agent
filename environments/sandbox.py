@@ -6,13 +6,15 @@ from uuid import uuid4
 
 from agent_app.environments import SUBMISSION_MARKER, check_submission
 from agent_app.sandbox.client import SandboxClient, SandboxError
+from agent_app.utils.trace import Trace
 
 
 class SandboxEnvironment:
-    def __init__(self, port: int, session_id: str | None):
+    def __init__(self, port: int, session_id: str | None, *, trace: Trace | None = None):
         if session_id is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", session_id):
             raise SandboxError("--session-id 需要 1 至 64 个字符，以英文字母或数字开头")
         self.client = SandboxClient(port)
+        self.trace = trace
         self.session_id = session_id or uuid4().hex
         self.session_path = f"/sandboxes/{self.session_id}"
         self.release_on_exit = session_id is None
@@ -25,6 +27,8 @@ class SandboxEnvironment:
         if status != 200 or result.get("state") != "ready":
             detail = result.get("error") or result.get("infrastructure_error") or result.get("state")
             raise SandboxError(f"沙箱未就绪（HTTP {status}）：{detail}")
+        if self.trace:
+            self.trace("沙箱就绪", result)
 
     def close(self) -> None:
         """任务结束后释放本次运行自动申请的沙箱。"""
@@ -33,6 +37,8 @@ class SandboxEnvironment:
             if status != 200 or not result.get("released"):
                 detail = result.get("error") or result.get("infrastructure_error")
                 raise SandboxError(f"释放沙箱失败（HTTP {status}）：{detail}")
+            if self.trace:
+                self.trace("沙箱释放", result)
 
     def execute(self, action: dict, cwd: str = "") -> dict:
         """在会话容器里执行一条命令，并转换为模型可读的观察。"""
@@ -41,7 +47,11 @@ class SandboxEnvironment:
             return {"output": "", "returncode": None, "exception_info": "请在 /workspace 提交非空的 Bash 命令"}
 
         execution_id = uuid4().hex
+        if self.trace:
+            self.trace("沙箱命令", {"execution_id": execution_id, "tool_call_id": action.get("tool_call_id"), "command": command})
         status, result = self.client.execute(self.session_path, execution_id, command)
+        if self.trace:
+            self.trace("沙箱结果", {"http_status": status, "execution_id": execution_id, **result})
         state = result.get("state")
         detail = result.get("infrastructure_error") or result.get("error")
         if status in {400, 413}:
