@@ -79,6 +79,24 @@ export DEEPSEEK_API_KEY
 
 终端会显示报告的 `artifact_id`。只要沙箱服务的产物目录还在，即使容器已释放，也可以用同一个 `session_id` 和 `artifact_id` 请求 `GET /sandboxes/{session_id}/artifacts/{artifact_id}` 重新下载。
 
+## 持久对话和目录绑定
+
+`--conversation` 创建或继续一个对话。首次运行时用 `--input-dir` 和 `--output-dir` 绑定本机目录，之后省略即可沿用。相对 `--input` 在输入目录下查找，相对 `--output` 写入输出目录。输入文件仍须通过 `--input` 指定。
+
+```bash
+.venv/bin/agent-app --conversation sales-demo --input-dir examples --output-dir examples/output \
+  --input sales.csv --output first-report.txt --task '计算 CSV 的合计。'
+.venv/bin/agent-app --conversation sales-demo --task '刚才的结果是多少？'
+.venv/bin/agent-app --conversation sales-demo --list-artifacts
+.venv/bin/agent-app --conversation sales-demo --download-artifact 产物ID
+```
+
+对话消息、目录路径和产物记录默认保存在 `~/.local/state/agent-app/conversations.sqlite3`。服务的产物文件保存在沙箱服务数据库旁。恢复对话需要使用同一个沙箱服务数据库。产物下载保存到绑定的输出目录，不覆盖已有文件；需要时可用 `--output-dir` 更换目录。
+
+对话 ID 也是沙箱会话 ID，容器在空闲回收前可复用。容器回收后，之前传入的文件需要重新指定 `--input`。当前只保存成功完成的对话轮次，不自动恢复工作区草稿。SQLite 文件包含对话内容，应按本地数据妥善保存。
+
+当前报告接口使用固定的 `/workspace/output/report.txt`。复用容器生成新报告时应明确要求模型覆盖该文件并验证内容，否则可能发布上一轮的报告。输入、输出目录是本机路径绑定，不会自动扫描或同步，也不会自动把目录内容提供给模型。
+
 ## 测试
 
 用同一安装环境运行测试。集成测试使用实际 Docker、临时数据库和独立的会话容器。
