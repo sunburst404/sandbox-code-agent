@@ -18,6 +18,7 @@ class Settings:
     api_key: str | None = field(default=None, repr=False)
     base_url: str | None = None
     sandbox_port: int = 18089
+    sandbox_url: str | None = None
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -42,8 +43,8 @@ def load_settings(path: Path | None = None) -> Settings:
         return Settings()
     if not isinstance(data, dict):
         raise SettingsError("配置文件应由 model、api_key、base_url 和 sandbox_port 字段组成")
-    if data.keys() - {"model", "api_key", "base_url", "sandbox_port"}:
-        raise SettingsError("配置项仅支持 model、api_key、base_url 和 sandbox_port")
+    if data.keys() - {"model", "api_key", "base_url", "sandbox_port", "sandbox_url"}:
+        raise SettingsError("配置项仅支持 model、api_key、base_url、sandbox_port 和 sandbox_url")
 
     values = {}
     for name in ("model", "api_key", "base_url"):
@@ -67,4 +68,7 @@ def load_settings(path: Path | None = None) -> Settings:
     port = data.get("sandbox_port", Settings.sandbox_port)
     if type(port) is not int or not 1 <= port <= 65535:
         raise SettingsError("sandbox_port 必须是 1 到 65535 之间的整数")
-    return Settings(**values, sandbox_port=port)
+    sandbox_url = data.get("sandbox_url")
+    if sandbox_url is not None and (not isinstance(sandbox_url, str) or not sandbox_url.strip()):
+        raise SettingsError("sandbox_url 必须是非空字符串")
+    return Settings(**values, sandbox_port=port, sandbox_url=sandbox_url)

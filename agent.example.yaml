@@ -5,3 +5,5 @@ api_key: ""
 # 留空会使用供应商环境变量或默认地址。
 base_url: ""
 sandbox_port: 18089
+# Agent 连接的服务地址；设置后覆盖 sandbox_port。当前服务监听本机回环地址。
+# sandbox_url: "http://127.0.0.1:18089"

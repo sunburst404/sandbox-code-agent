@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
-from agent_app.sandbox.sandbox_files import MAX_INPUT_BYTES, input_path
+from agent_app.sandbox_contract import MAX_INPUT_BYTES, input_path
 
 
 class TaskFileError(RuntimeError):

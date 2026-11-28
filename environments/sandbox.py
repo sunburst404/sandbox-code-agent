@@ -6,16 +6,16 @@ from urllib.parse import quote
 from uuid import uuid4
 
 from agent_app.environments import SUBMISSION_MARKER, check_submission
-from agent_app.sandbox.client import SandboxClient, SandboxError
-from agent_app.sandbox.sandbox_files import ARTIFACT_ID_PATTERN, input_path
+from agent_app.sandbox_client import SandboxClient, SandboxError
+from agent_app.sandbox_contract import ARTIFACT_ID_PATTERN, input_path
 from agent_app.utils.trace import Trace
 
 
 class SandboxEnvironment:
-    def __init__(self, port: int, session_id: str | None, *, trace: Trace | None = None):
+    def __init__(self, base_url: str | int, session_id: str | None, *, trace: Trace | None = None):
         if session_id is not None and not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", session_id):
             raise SandboxError("--session-id 需要 1 至 64 个字符，以英文字母或数字开头")
-        self.client = SandboxClient(port)
+        self.client = SandboxClient(base_url)
         self.trace = trace
         self.session_id = session_id or uuid4().hex
         self.session_path = f"/sandboxes/{self.session_id}"
@@ -113,4 +113,4 @@ class SandboxEnvironment:
 
     def serialize(self) -> dict:
         """记录用于本次任务的沙箱会话。"""
-        return {"info": {"sandbox": {"session_id": self.session_id, "port": self.client.port}}}
+        return {"info": {"sandbox": {"session_id": self.session_id, "base_url": self.client.base_url}}}

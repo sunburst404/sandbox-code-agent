@@ -16,6 +16,7 @@ def main():
     parser.add_argument("--allow-local-shell", action="store_true", help="允许模型在本机执行 shell 命令")
     parser.add_argument("--cwd", help="宿主机模式的命令工作目录")
     parser.add_argument("--sandbox-port", type=int, help="本机沙箱服务端口，可覆盖配置文件")
+    parser.add_argument("--sandbox-url", help="沙箱服务的本机 HTTP 地址")
     parser.add_argument("--session-id", help="指定可复用的沙箱会话，任务结束后保留到空闲回收")
     parser.add_argument("--conversation", help="创建或继续指定 ID 的持久对话")
     parser.add_argument("--conversation-db", type=Path, default=Path.home() / ".local/state/agent-app/conversations.sqlite3")
@@ -29,6 +30,8 @@ def main():
     parser.add_argument("--step-limit", type=int, default=20)
     parser.add_argument("-v", "--verbose", action="store_true", help="显示模型请求、回复和沙箱执行结果")
     args = parser.parse_args()
+    if args.sandbox_url and args.sandbox_port is not None:
+        parser.error("--sandbox-url 和 --sandbox-port 只能指定一个")
     if not args.conversation and (args.input_dir or args.output_dir or args.list_artifacts or args.download_artifact):
         parser.error("目录绑定和产物查询需要 --conversation")
     if args.conversation and (args.allow_local_shell or args.session_id):
@@ -52,7 +55,7 @@ def main():
     model_name = args.model or settings.model
     if not model_name and args.task:
         parser.error("请在配置文件填写 model，或传入 --model")
-    sandbox_port = args.sandbox_port if args.sandbox_port is not None else settings.sandbox_port
+    sandbox_url = args.sandbox_url or (f"http://127.0.0.1:{args.sandbox_port}" if args.sandbox_port is not None else settings.sandbox_url) or f"http://127.0.0.1:{settings.sandbox_port}"
     use_config_credentials = settings.model and model_name and settings.model.split("/", 1)[0] == model_name.split("/", 1)[0]
     import yaml
     from litellm.exceptions import AuthenticationError
@@ -63,8 +66,8 @@ def main():
     from agent_app.environments.local import LocalEnvironment
     from agent_app.environments.sandbox import SandboxEnvironment
     from agent_app.models.litellm_model import LitellmModel
-    from agent_app.sandbox.client import SandboxError
-    from agent_app.sandbox.sandbox_files import REPORT_PATH
+    from agent_app.sandbox_client import SandboxClient, SandboxError
+    from agent_app.sandbox_contract import REPORT_PATH
     from agent_app.utils.task_files import TaskFileError, check_report_destination, read_input_files, save_report
     from agent_app.utils.trace import terminal_trace
 
@@ -90,8 +93,7 @@ def main():
                 if not output_dir:
                     raise ConversationError("下载产物需要先绑定 --output-dir")
                 destination = Path(output_dir) / matches[0][1]
-                from agent_app.sandbox.client import SandboxClient
-                content = SandboxClient(sandbox_port).download(f"/sandboxes/{conversation.id}/artifacts/{args.download_artifact}")
+                content = SandboxClient(sandbox_url).download(f"/sandboxes/{conversation.id}/artifacts/{args.download_artifact}")
                 save_report(destination, content)
                 print(f"报告已保存：{destination}")
             if not args.task:
@@ -107,7 +109,7 @@ def main():
         if args.allow_local_shell:
             environment = LocalEnvironment(cwd=str(Path(args.cwd or ".").resolve()), **config.get("environment", {}))
         else:
-            sandbox = environment = SandboxEnvironment(sandbox_port, args.conversation or args.session_id, trace=trace)
+            sandbox = environment = SandboxEnvironment(sandbox_url, args.conversation or args.session_id, trace=trace)
             sandbox.start()
             print(f"沙箱会话：{sandbox.session_id}", flush=True)
             input_paths = [sandbox.upload_file(name, content) for name, content in input_files.items()]
