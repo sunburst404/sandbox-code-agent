@@ -1,0 +1,39 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "agent-app"
+version = "0.1.0"
+description = "A single-machine agent and a local Docker sandbox service"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE.md"]
+dependencies = [
+    "jinja2",
+    "litellm>=1.75.5,!=1.82.7,!=1.82.8",
+    "pydantic>=2",
+    "pyyaml",
+    "tenacity",
+]
+
+[project.scripts]
+agent-app = "agent_app.__main__:main"
+agent-app-sandbox = "agent_app.sandbox.service:main"
+
+[tool.setuptools]
+package-dir = {agent_app = "."}
+packages = [
+    "agent_app",
+    "agent_app.agents",
+    "agent_app.config",
+    "agent_app.environments",
+    "agent_app.models",
+    "agent_app.models.utils",
+    "agent_app.sandbox",
+    "agent_app.utils",
+]
+
+[tool.setuptools.package-data]
+"agent_app.config" = ["*.yaml"]
