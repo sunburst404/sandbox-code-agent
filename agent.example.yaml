@@ -1,0 +1,7 @@
+# 复制为 agent.local.yaml 后填写。agent.local.yaml 已被 Git 忽略。
+model: "dashscope/qwen4-max"
+api_key: ""
+# 填写服务商给出的完整 Base URL，例如以 /compatible-mode/v1 结尾的百炼地址。
+# 留空会使用供应商环境变量或默认地址。
+base_url: ""
+sandbox_port: 18089

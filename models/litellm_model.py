@@ -57,14 +57,23 @@ class LitellmModel:
         KeyboardInterrupt,
     ]
 
-    def __init__(self, *, config_class: Callable = LitellmModelConfig, trace: Trace | None = None, **kwargs):
+    def __init__(
+        self, *, config_class: Callable = LitellmModelConfig, trace: Trace | None = None,
+        api_key: str | None = None, base_url: str | None = None, **kwargs,
+    ):
         self.config = config_class(**kwargs)
         self.trace = trace
+        self._api_key = api_key
+        self._base_url = base_url
         if self.config.litellm_model_registry and Path(self.config.litellm_model_registry).is_file():
             litellm.utils.register_model(json.loads(Path(self.config.litellm_model_registry).read_text()))
 
     def _query(self, messages: list[dict[str, str]], **kwargs):
         model_kwargs = self.config.model_kwargs | kwargs
+        if self._api_key is not None:
+            model_kwargs.setdefault("api_key", self._api_key)
+        if self._base_url is not None:
+            model_kwargs.setdefault("api_base", self._base_url)
         if self.config.model_name.startswith("deepseek/"):
             # DeepSeek 的思考模式有单独的工具历史协议，先沿用普通工具调用模式。
             model_kwargs.setdefault("api_base", os.getenv("DEEPSEEK_API_BASE") or "https://api.deepseek.com")

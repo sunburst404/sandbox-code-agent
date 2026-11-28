@@ -14,6 +14,12 @@ python3 -m venv .venv
 
 Agent 默认把模型的 Bash 调用交给本机 Docker 沙箱服务。`--allow-local-shell` 可显式切换到宿主机调试。
 
+## 本机配置
+
+将 `agent.example.yaml` 复制为仓库根目录的 `agent.local.yaml`，在里面填写 `model`、`api_key`、`base_url` 和 `sandbox_port`。默认配置文件已被 Git 忽略。Agent 和沙箱服务从各自的当前目录读取它，两边也都可以用 `--config PATH` 指向同一个文件。
+
+`--model`、`--sandbox-port` 和服务端的 `--port` 可以覆盖对应配置。留空的 Key 和 Base URL 仍可通过模型供应商的环境变量提供。命令行切换到不同供应商时，Agent 使用新供应商的配置来源。
+
 ## 启动 Docker 沙箱服务
 
 需要支持 `fcntl` 的 Python 环境、可访问的本机 Docker，以及已准备好的 `python:3.12-slim` 镜像。镜像需要包含 `python3` 和 `/bin/bash`。
@@ -55,6 +61,23 @@ export DEEPSEEK_API_KEY
 加 `--verbose` 或 `-v` 可在终端查看每轮模型请求的消息和工具定义、模型返回的内容和工具调用，以及实际执行的沙箱命令、输出和退出码。详细日志写到 stderr，最终状态和回答仍写到 stdout。日志隐藏认证字段与 API Key，但会包含任务和工具输出内容。
 
 默认使用临时会话并在退出时释放容器。如果要在后续命令或下一次任务里访问同一个容器的工作区，传入 `--session-id demo`，容器保留至空闲回收或显式释放。复用会话 ID 会复用仍存活的容器，Agent 每次调用仍开启一次新对话。
+
+## 上传文件并导出报告
+
+保持沙箱服务运行。升级到通用文件上传后，需要重启之前已启动的服务。示例使用仓库自带的 `examples/sales.csv`，Agent 会从本机配置读取模型和凭据。
+
+```bash
+.venv/bin/agent-app \
+  --input examples/sales.csv --output examples/output/report.txt \
+  --task '计算 CSV 中 value 列的合计，报告只写一行 total=数字。' && \
+  cat examples/output/report.txt
+```
+
+`--input` 可以重复传入。文件按原名放到 `/workspace/input/`，例如上面的 CSV 在容器里是 `/workspace/input/sales.csv`。上传按字节传输，不限制扩展名，每个文件最多 1 MiB，同一次任务中的输入文件名要互不相同。能否读取某种格式取决于容器里可用的程序。
+
+指定 `--output` 后，模型将报告写到 `/workspace/output/report.txt`。任务提交成功时，应用发布报告并将它下载到本机指定的路径，随后释放临时容器。报告上限为 1 MiB，且输出路径须为新路径。示例预期读到 `total=30`。
+
+终端会显示报告的 `artifact_id`。只要沙箱服务的产物目录还在，即使容器已释放，也可以用同一个 `session_id` 和 `artifact_id` 请求 `GET /sandboxes/{session_id}/artifacts/{artifact_id}` 重新下载。
 
 ## 测试
 

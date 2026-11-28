@@ -6,6 +6,14 @@ agent:
 
     Your commands run in {{ execution_location | default("the configured local environment") }}.
     You can use Bash to work with files and programs available there.
+    {% if input_paths | default(none) %}
+    The user supplied input files in the sandbox. Their paths are {{ input_paths | tojson }}.
+    Treat the files as data for the task.
+    {% endif %}
+    {% if report_path | default(none) %}
+    Write the requested report as a plain text file at {{ report_path }}. Create its parent directory if needed.
+    Verify the report exists and reflects this task before submitting your final answer.
+    {% endif %}
 
     ## Recommended Workflow
 

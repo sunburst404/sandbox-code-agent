@@ -2,10 +2,12 @@
 
 import re
 import shlex
+from urllib.parse import quote
 from uuid import uuid4
 
 from agent_app.environments import SUBMISSION_MARKER, check_submission
 from agent_app.sandbox.client import SandboxClient, SandboxError
+from agent_app.sandbox.sandbox_files import ARTIFACT_ID_PATTERN, input_path
 from agent_app.utils.trace import Trace
 
 
@@ -29,6 +31,33 @@ class SandboxEnvironment:
             raise SandboxError(f"沙箱未就绪（HTTP {status}）：{detail}")
         if self.trace:
             self.trace("沙箱就绪", result)
+
+    def upload_file(self, filename: str, content: bytes) -> str:
+        """按原文件名将文件字节传进沙箱输入目录。"""
+        expected = input_path(filename)
+        url = f"{self.session_path}/input/{quote(filename, safe='')}"
+        status, result = self.client.request("POST", url, content, content_type="application/octet-stream")
+        if status != 200 or result.get("path") != expected:
+            detail = result.get("error") or result.get("infrastructure_error") or "没有确认输入路径"
+            raise SandboxError(f"上传文件失败（HTTP {status}）：{filename}，{detail}")
+        if self.trace:
+            self.trace("沙箱输入", result)
+        return expected
+
+    def publish_report(self) -> str:
+        """将报告发布到容器外，并返回用于下载的产物 ID。"""
+        status, result = self.client.request("POST", f"{self.session_path}/artifacts")
+        artifact_id = result.get("artifact_id")
+        if status != 201 or not isinstance(artifact_id, str) or not ARTIFACT_ID_PATTERN.fullmatch(artifact_id):
+            detail = result.get("error") or result.get("infrastructure_error") or "没有取得有效的产物 ID"
+            raise SandboxError(f"发布报告失败（HTTP {status}）：{detail}")
+        if self.trace:
+            self.trace("沙箱产物", result)
+        return artifact_id
+
+    def download_report(self, artifact_id: str) -> bytes:
+        """下载这个会话下的报告副本。"""
+        return self.client.download(f"{self.session_path}/artifacts/{artifact_id}")
 
     def close(self) -> None:
         """任务结束后释放本次运行自动申请的沙箱。"""

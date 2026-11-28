@@ -19,7 +19,9 @@ from functools import partial
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit
+
+from agent_app.config.settings import SettingsError, load_settings
 
 from . import sandbox_execution, sandbox_files
 from .docker import MANAGED_CONTAINER_LABEL, SessionSandbox
@@ -286,11 +288,15 @@ class SandboxService:
 
     def put_input(self, session_id, filename, content):
         """把输入送进就绪沙箱，并更新会话活动时间。"""
+        try:
+            path = sandbox_files.input_path(filename)
+        except ValueError as error:
+            raise RequestError(HTTPStatus.BAD_REQUEST, "输入文件名无效") from error
         with self._lock_for(session_id):
             record, sandbox = self._require_ready_sandbox(session_id)
             sandbox_files.write_input(sandbox, filename, content)
             self._ready(record)
-        return {"path": f"/workspace/input/{filename}", "size_bytes": len(content)}
+        return {"path": path, "size_bytes": len(content)}
 
     def publish_report(self, session_id):
         """收集沙箱报告并发布一个与容器生命周期独立的副本。"""
@@ -434,6 +440,16 @@ class SandboxHandler(BaseHTTPRequestHandler):
                 if self.headers.get_content_type() != "text/csv":
                     raise RequestError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请上传 text/csv")
                 return HTTPStatus.OK, self.service.put_input(session, "input.csv", self._request_body())
+            case "POST", ["sandboxes", session, "input", name]:
+                session = self._session_id(session)
+                if self.headers.get_content_type() != "application/octet-stream":
+                    raise RequestError(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "请上传 application/octet-stream")
+                try:
+                    filename = unquote(name, errors="strict")
+                except UnicodeError as error:
+                    raise RequestError(HTTPStatus.BAD_REQUEST, "输入文件名须能编码为 UTF-8") from error
+                data = self._request_body(max_bytes=sandbox_files.MAX_INPUT_BYTES, allow_empty=True)
+                return HTTPStatus.OK, self.service.put_input(session, filename, data)
             case "POST", ["sandboxes", session, "artifacts"]:
                 return HTTPStatus.CREATED, self.service.publish_report(self._session_id(session))
             case "GET", ["sandboxes", session, "artifacts", artifact_id]:
@@ -469,15 +485,15 @@ class SandboxHandler(BaseHTTPRequestHandler):
             raise RequestError(HTTPStatus.BAD_REQUEST, "请求体须为 JSON 对象")
         return body
 
-    def _request_body(self, missing_message="缺少请求体"):
+    def _request_body(self, missing_message="缺少请求体", *, max_bytes=MAX_REQUEST_BYTES, allow_empty=False):
         """按 Content-Length 读取有上限的完整请求体。"""
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError as error:
             raise RequestError(HTTPStatus.BAD_REQUEST, "Content-Length 无效") from error
-        if length > MAX_REQUEST_BYTES:
-            raise RequestError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, "请求体超过 32 KiB")
-        if length <= 0:
+        if length > max_bytes:
+            raise RequestError(HTTPStatus.REQUEST_ENTITY_TOO_LARGE, f"请求体超过 {max_bytes // 1024} KiB")
+        if length < 0 or (length == 0 and not allow_empty):
             raise RequestError(HTTPStatus.BAD_REQUEST, missing_message)
         try:
             body = self.rfile.read(length)
@@ -529,7 +545,8 @@ def _stop_server(_signum, _frame):
 def main():
     """解析命令行参数并启动管理服务。"""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--port", type=int, default=18089)
+    parser.add_argument("--config", type=Path, help="本机配置文件，默认读取当前目录的 agent.local.yaml")
+    parser.add_argument("--port", type=int, help="监听端口，可覆盖配置文件")
     parser.add_argument("--db", type=Path, default=Path.home() / ".local/state/agent-app/sandboxes.sqlite3")
     parser.add_argument("--idle-ttl", type=float, default=300, help="空闲回收时间，单位为秒")
     parser.add_argument("--command-timeout", type=int, default=sandbox_execution.TIME_LIMIT,
@@ -537,14 +554,19 @@ def main():
     args = parser.parse_args()
     if not math.isfinite(args.idle_ttl) or args.idle_ttl <= 0:
         parser.error("--idle-ttl 必须是有限正数")
-    if not 0 <= args.port <= 65535:
+    if args.port is not None and not 0 <= args.port <= 65535:
         parser.error("--port 必须是 0 到 65535 之间的端口")
     if not 1 <= args.command_timeout <= 120:
         parser.error("--command-timeout 必须是 1 到 120 之间的秒数")
+    try:
+        settings = load_settings(args.config)
+    except SettingsError as error:
+        parser.error(str(error))
+    port = args.port if args.port is not None else settings.sandbox_port
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     signal.signal(signal.SIGTERM, _stop_server)
     try:
-        serve(args.db.resolve(), args.port, args.idle_ttl, command_timeout=args.command_timeout)
+        serve(args.db.resolve(), port, args.idle_ttl, command_timeout=args.command_timeout)
     except KeyboardInterrupt:
         logger.info("管理服务已退出")
     except (OSError, RuntimeError, sqlite3.Error) as error:

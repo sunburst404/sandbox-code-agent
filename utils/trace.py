@@ -16,13 +16,12 @@ _PRIVATE_FIELDS = {
 _CREDENTIAL_PATTERN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer[ \t]+[A-Za-z0-9._~+/=-]{8,})", re.IGNORECASE)
 
 
-def terminal_trace(label: str, payload: dict) -> None:
-    """输出便于查看的 JSON，隐藏认证字段和环境中已配置的 API Key。"""
-    secrets = sorted(
-        {value for name, value in os.environ.items() if name.endswith("_API_KEY") and value},
-        key=len,
-        reverse=True,
-    )
+def terminal_trace(label: str, payload: dict, *, api_key: str | None = None) -> None:
+    """输出便于查看的 JSON，隐藏认证字段和已配置的 API Key。"""
+    keys = {value for name, value in os.environ.items() if name.endswith("_API_KEY") and value}
+    if api_key:
+        keys.add(api_key)
+    secrets = sorted(keys, key=len, reverse=True)
 
     def scrub(value):
         """递归清理即将输出的数据副本。"""
