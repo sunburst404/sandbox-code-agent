@@ -19,6 +19,24 @@ class Settings:
     base_url: str | None = None
     sandbox_port: int = 18089
     sandbox_url: str | None = None
+    sandbox_backend: str = "opensandbox"
+    opensandbox_url: str = "http://127.0.0.1:18088"
+    opensandbox_api_key: str | None = field(default=None, repr=False)
+    opensandbox_image: str = "python:3.12-slim"
+    command_timeout_seconds: int = 10
+    sandbox_ttl_seconds: int = 600
+    model_timeout_seconds: int = 90
+
+
+def validate_opensandbox_url(value: str) -> str:
+    try:
+        url = urlsplit(value)
+        if (url.scheme not in {"http", "https"} or not url.hostname or url.username is not None
+                or url.query or url.fragment or url.port == 0 or any(char.isspace() for char in value)):
+            raise ValueError
+    except ValueError as error:
+        raise SettingsError("opensandbox_url 须为不含账号凭据、查询参数或片段的 HTTP 或 HTTPS 地址") from error
+    return value.rstrip("/")
 
 
 def load_settings(path: Path | None = None) -> Settings:
@@ -42,12 +60,12 @@ def load_settings(path: Path | None = None) -> Settings:
     if data is None:
         return Settings()
     if not isinstance(data, dict):
-        raise SettingsError("配置文件应由 model、api_key、base_url 和 sandbox_port 字段组成")
-    if data.keys() - {"model", "api_key", "base_url", "sandbox_port", "sandbox_url"}:
-        raise SettingsError("配置项仅支持 model、api_key、base_url、sandbox_port 和 sandbox_url")
+        raise SettingsError("配置文件应是字段名到配置值的键值表")
+    if data.keys() - Settings.__dataclass_fields__.keys():
+        raise SettingsError("配置中包含未知字段，请参考 agent.example.yaml")
 
     values = {}
-    for name in ("model", "api_key", "base_url"):
+    for name in ("model", "api_key", "base_url", "opensandbox_api_key"):
         value = data.get(name)
         if value is not None and not isinstance(value, str):
             raise SettingsError(f"{name} 必须是字符串")
@@ -55,8 +73,9 @@ def load_settings(path: Path | None = None) -> Settings:
 
     if not values["model"] and (values["api_key"] or values["base_url"]):
         raise SettingsError("填写 api_key 或 base_url 时，也要填写对应的 model")
-    if values["api_key"] and any(char.isspace() for char in values["api_key"]):
-        raise SettingsError("api_key 不能包含空白字符")
+    for name in ("api_key", "opensandbox_api_key"):
+        if values[name] and any(char.isspace() for char in values[name]):
+            raise SettingsError(f"{name} 不能包含空白字符")
     if values["base_url"]:
         try:
             url = urlsplit(values["base_url"])
@@ -71,4 +90,20 @@ def load_settings(path: Path | None = None) -> Settings:
     sandbox_url = data.get("sandbox_url")
     if sandbox_url is not None and (not isinstance(sandbox_url, str) or not sandbox_url.strip()):
         raise SettingsError("sandbox_url 必须是非空字符串")
-    return Settings(**values, sandbox_port=port, sandbox_url=sandbox_url)
+    backend = data.get("sandbox_backend", Settings.sandbox_backend)
+    if backend not in ("docker", "opensandbox"):
+        raise SettingsError("sandbox_backend 必须是 docker 或 opensandbox")
+    for name in ("opensandbox_url", "opensandbox_image"):
+        value = data.get(name, getattr(Settings, name))
+        if not isinstance(value, str) or not value.strip():
+            raise SettingsError(f"{name} 必须是非空字符串")
+        values[name] = value.strip()
+    values["opensandbox_url"] = validate_opensandbox_url(values["opensandbox_url"])
+    for name, minimum in (("command_timeout_seconds", 1), ("sandbox_ttl_seconds", 60), ("model_timeout_seconds", 1)):
+        value = data.get(name, getattr(Settings, name))
+        if type(value) is not int or value < minimum:
+            raise SettingsError(f"{name} 必须是大于等于 {minimum} 的整数（秒）")
+        values[name] = value
+    if values["command_timeout_seconds"] >= values["sandbox_ttl_seconds"]:
+        raise SettingsError("command_timeout_seconds 必须小于 sandbox_ttl_seconds")
+    return Settings(**values, sandbox_port=port, sandbox_url=sandbox_url, sandbox_backend=backend)

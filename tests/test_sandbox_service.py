@@ -254,6 +254,27 @@ class SandboxServiceTest(unittest.TestCase):
         status, result = self.request("POST", "/sandboxes/other/commands", {"command": "test ! -e note.txt"})
         self.assertEqual((status, result["state"]), (200, "succeeded"))
 
+    def test_named_artifacts_survive_container_release(self):
+        """具名产物限于输出目录，并在容器释放后按会话列出和下载。"""
+        self.start_service()
+        self.create()
+        command = "mkdir -p output; printf 'result' > output/summary.txt; ln -s /etc/hostname output/link"
+        self.assertEqual(self.request("POST", "/sandboxes/demo/commands", {"command": command})[1]["state"], "succeeded")
+        endpoint = "/sandboxes/demo/artifacts/files"
+        for invalid in ("../summary.txt", "link", "/etc/hostname"):
+            self.assertEqual(self.request("POST", endpoint, {"filename": invalid})[0], 400)
+        status, report = self.request("POST", endpoint, {"filename": "summary.txt"})
+        self.assertEqual((status, report["filename"], report["size_bytes"]), (201, "summary.txt", 6))
+        artifact_id = report["artifact_id"]
+        self.assertEqual(self.request("DELETE")[0], 200)
+        status, listing = self.request("GET", "/sandboxes/demo/artifacts")
+        self.assertEqual(status, 200)
+        self.assertEqual([(x["artifact_id"], x["filename"], x["size_bytes"]) for x in listing["artifacts"]],
+                         [(artifact_id, "summary.txt", 6)])
+        self.assertEqual(self.request("GET", f"/sandboxes/demo/artifacts/{artifact_id}"), (200, b"result"))
+        self.assertEqual(self.request("GET", "/sandboxes/other/artifacts")[1]["artifacts"], [])
+        self.assertEqual(self.request("GET", f"/sandboxes/other/artifacts/{artifact_id}")[0], 404)
+
     def test_bash_rejects_invalid_input_and_reports_bounded_failure(self):
         """验证参数校验，以及 Bash 非零退出仍返回独立的有界输出。"""
         self.start_service()

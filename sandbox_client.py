@@ -5,7 +5,7 @@ from contextlib import closing
 from http.client import HTTPConnection, HTTPException
 from urllib.parse import urlsplit
 
-MAX_REPORT_BYTES = 1024 * 1024
+from agent_app.sandbox_contract import MAX_REPORT_BYTES
 
 
 class SandboxError(RuntimeError):
@@ -14,6 +14,15 @@ class SandboxError(RuntimeError):
 
 class SandboxTransportError(SandboxError):
     """沙箱服务无法连接或响应不完整。"""
+
+
+class SandboxExecutionError(SandboxError):
+    """服务报告了一个带状态或执行 ID 的命令异常。"""
+
+    def __init__(self, message: str, *, state: str, execution_id: str):
+        super().__init__(message)
+        self.state = state
+        self.execution_id = execution_id
 
 
 class SandboxClient:
@@ -91,7 +100,9 @@ class SandboxClient:
             try:
                 status, result = self.request("GET", f"{session_path}/executions/{execution_id}")
             except SandboxTransportError as error:
-                raise SandboxError(f"无法查询命令结果，execution_id={execution_id}。{error}") from error
+                raise SandboxExecutionError(f"无法查询命令结果，execution_id={execution_id}。{error}",
+                                            state="unknown", execution_id=execution_id) from error
             if status != 200:
-                raise SandboxError(f"命令结果未知，execution_id={execution_id}（查询返回 HTTP {status}）")
+                raise SandboxExecutionError(f"命令结果未知，execution_id={execution_id}（查询返回 HTTP {status}）",
+                                            state="unknown", execution_id=execution_id)
             return status, result

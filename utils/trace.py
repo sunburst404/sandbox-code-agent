@@ -1,42 +1,61 @@
-"""把本次任务的运行细节写到终端，并遮盖认证信息。"""
+"""收集本次任务的交互，并以 JSON 文件保存。"""
 
 import json
 import os
 import re
-import sys
+import tempfile
 from collections.abc import Callable
+from datetime import datetime, timezone
+from pathlib import Path
 
 
 Trace = Callable[[str, dict], None]
 _PRIVATE_FIELDS = {
-    "authorization", "proxy_authorization", "api_key", "apikey", "x_api_key",
+    "authorization", "proxy_authorization", "api_key", "apikey", "x_api_key", "opensandbox_api_key",
     "access_token", "client_secret", "password", "cookie", "headers",
     "reasoning_content", "thinking_blocks",
 }
 _CREDENTIAL_PATTERN = re.compile(r"\b(?:sk-[A-Za-z0-9_-]{8,}|Bearer[ \t]+[A-Za-z0-9._~+/=-]{8,})", re.IGNORECASE)
 
 
-def terminal_trace(label: str, payload: dict, *, api_key: str | None = None) -> None:
-    """输出便于查看的 JSON，隐藏认证字段和已配置的 API Key。"""
-    keys = {value for name, value in os.environ.items() if name.endswith("_API_KEY") and value}
-    if api_key:
-        keys.add(api_key)
-    secrets = sorted(keys, key=len, reverse=True)
+class JsonTrace:
+    def __init__(self, path: Path, *, api_key: str | None = None, opensandbox_api_key: str | None = None):
+        self.path = path
+        self.events = []
+        keys = {value for name, value in os.environ.items() if name.endswith("_API_KEY") and value}
+        keys.update(key for key in (api_key, opensandbox_api_key) if key)
+        self.secrets = sorted(keys, key=len, reverse=True)
 
-    def scrub(value):
-        """递归清理即将输出的数据副本。"""
+    def _scrub(self, value):
+        """递归复制并清理即将写入日志的内容。"""
         if isinstance(value, dict):
-            return {
-                key: scrub(item)
-                for key, item in value.items()
-                if str(key).lower().replace("-", "_") not in _PRIVATE_FIELDS
-            }
+            return {key: self._scrub(item) for key, item in value.items()
+                    if str(key).lower().replace("-", "_") not in _PRIVATE_FIELDS}
         if isinstance(value, list):
-            return [scrub(item) for item in value]
+            return [self._scrub(item) for item in value]
         if isinstance(value, str):
-            for secret in secrets:
+            for secret in self.secrets:
                 value = value.replace(secret, "[已脱敏]")
             return _CREDENTIAL_PATTERN.sub("[已脱敏]", value)
         return value
 
-    print(f"\n[{label}]\n{json.dumps(scrub(payload), ensure_ascii=False, indent=2)}", file=sys.stderr, flush=True)
+    def __call__(self, label: str, payload: dict) -> None:
+        """按事件发生顺序记录消息和操作结果。"""
+        self.events.append({"event": label, "timestamp": datetime.now(timezone.utc).isoformat(),
+                            "data": self._scrub(payload)})
+
+    def write(self) -> None:
+        """完整写入临时文件后替换目标，避免留下不完整 JSON。"""
+        data = {"generated_at": datetime.now(timezone.utc).isoformat(), "events": self.events}
+        temporary = None
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=self.path.parent,
+                                             prefix=".agent-trace-", delete=False) as file:
+                temporary = Path(file.name)
+                json.dump(data, file, ensure_ascii=False, indent=2)
+                file.write("\n")
+            os.replace(temporary, self.path)
+        finally:
+            if temporary is not None:
+                temporary.unlink(missing_ok=True)

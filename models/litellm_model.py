@@ -13,6 +13,7 @@ from agent_app.exceptions import FormatError
 from agent_app.models import GLOBAL_MODEL_STATS
 from agent_app.models.utils.actions_toolcall import (
     BASH_TOOL,
+    SUBMIT_TOOL,
     format_toolcall_observation_messages,
     parse_toolcall_actions,
 )
@@ -54,6 +55,7 @@ class LitellmModel:
         litellm.exceptions.PermissionDeniedError,
         litellm.exceptions.ContextWindowExceededError,
         litellm.exceptions.AuthenticationError,
+        litellm.exceptions.Timeout,
         KeyboardInterrupt,
     ]
 
@@ -63,6 +65,7 @@ class LitellmModel:
     ):
         self.config = config_class(**kwargs)
         self.trace = trace
+        self.tools = [BASH_TOOL, SUBMIT_TOOL]
         self._api_key = api_key
         self._base_url = base_url
         if self.config.litellm_model_registry and Path(self.config.litellm_model_registry).is_file():
@@ -79,19 +82,28 @@ class LitellmModel:
             model_kwargs.setdefault("api_base", os.getenv("DEEPSEEK_API_BASE") or "https://api.deepseek.com")
             model_kwargs["extra_body"] = {"thinking": {"type": "disabled"}, **(model_kwargs.get("extra_body") or {})}
         if self.trace:
-            self.trace("模型请求", {"model": self.config.model_name, "messages": messages, "tools": [BASH_TOOL]})
+            self.trace("模型请求", {"model": self.config.model_name, "messages": messages, "tools": self.tools,
+                                    "timeout_seconds": model_kwargs.get("timeout")})
+        started = time.monotonic()
         try:
             response = litellm.completion(
                 model=self.config.model_name,
                 messages=messages,
-                tools=[BASH_TOOL],
+                tools=self.tools,
                 **model_kwargs,
             )
-        except litellm.exceptions.AuthenticationError as e:
-            e.message += " Set the provider API key in your environment."
-            raise e
+        except Exception as error:
+            if self.trace:
+                self.trace("模型请求失败", {"model": self.config.model_name, "error_type": type(error).__name__,
+                                           "duration_ms": round((time.monotonic() - started) * 1000)})
+            if isinstance(error, litellm.exceptions.AuthenticationError):
+                error.message += " Set the provider API key in your environment."
+            raise
         if self.trace:
-            self.trace("模型响应", response.model_dump(mode="json", include={"id", "model", "choices", "usage"}))
+            self.trace("模型响应", {
+                **response.model_dump(mode="json", include={"id", "model", "choices", "usage"}),
+                "duration_ms": round((time.monotonic() - started) * 1000),
+            })
         return response
 
     def _prepare_messages_for_api(self, messages: list[dict]) -> list[dict]:

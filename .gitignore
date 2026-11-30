@@ -7,6 +7,8 @@ dist/
 .env
 .env.*
 /agent.local.yaml
+/opensandbox.local.toml
+/*-trace.json
 /examples/output/
 *.sqlite3
 *.sqlite3-*

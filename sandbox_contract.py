@@ -3,6 +3,7 @@
 import re
 
 MAX_INPUT_BYTES = 1024 * 1024
+MAX_REPORT_BYTES = 1024 * 1024
 REPORT_PATH = "/workspace/output/report.txt"
 ARTIFACT_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 

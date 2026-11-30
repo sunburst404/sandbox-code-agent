@@ -23,11 +23,15 @@ class LocalEnvironment:
 
     def execute(self, action: dict, cwd: str = "", *, timeout: int | None = None) -> dict[str, Any]:
         """Execute a command in the local environment and return the result as a dict."""
-        command = action.get("command", "")
+        command = action.get("arguments", {}).get("command", "") if "name" in action else action.get("command", "")
+        if action.get("name", "bash") != "bash" or not isinstance(command, str):
+            return {"output": "", "returncode": -1, "exception_info": "未知工具或无效的命令参数"}
         cwd = cwd or self.config.cwd or os.getcwd()
         try:
             result = _run(command, cwd, os.environ | self.config.env, timeout or self.config.timeout)
             output = {"output": result.stdout, "returncode": result.returncode, "exception_info": ""}
+            if result.returncode < 0:
+                output["extra"] = {"sandbox_state": "terminated"}
         except Exception as e:
             raw_output = getattr(e, "output", None)
             raw_output = (
@@ -37,7 +41,8 @@ class LocalEnvironment:
                 "output": raw_output,
                 "returncode": -1,
                 "exception_info": f"An error occurred while executing the command: {e}",
-                "extra": {"exception_type": type(e).__name__, "exception": str(e)},
+                "extra": {"exception_type": type(e).__name__, "exception": str(e),
+                          "sandbox_state": "timed_out" if isinstance(e, subprocess.TimeoutExpired) else "error"},
             }
         check_submission(output["output"], output["returncode"])
         return output

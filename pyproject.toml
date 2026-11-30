@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "agent-app"
 version = "0.1.0"
-description = "A single-machine agent and a local Docker sandbox service"
+description = "A single-machine agent with OpenSandbox execution"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
@@ -13,6 +13,7 @@ license-files = ["LICENSE.md"]
 dependencies = [
     "jinja2",
     "litellm>=1.75.5,!=1.82.7,!=1.82.8",
+    "opensandbox>=1.2.1,<2",
     "pydantic>=2",
     "pyyaml",
     "tenacity",

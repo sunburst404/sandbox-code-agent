@@ -1,12 +1,11 @@
 """将模型的 Bash 动作转发给本机 Docker 沙箱服务。"""
 
 import re
-import shlex
 from urllib.parse import quote
 from uuid import uuid4
 
-from agent_app.environments import SUBMISSION_MARKER, check_submission
-from agent_app.sandbox_client import SandboxClient, SandboxError
+from agent_app.environments import check_bash_submission
+from agent_app.sandbox_client import SandboxClient, SandboxError, SandboxExecutionError
 from agent_app.sandbox_contract import ARTIFACT_ID_PATTERN, input_path
 from agent_app.utils.trace import Trace
 
@@ -55,6 +54,17 @@ class SandboxEnvironment:
             self.trace("沙箱产物", result)
         return artifact_id
 
+    def publish_file(self, filename: str) -> dict:
+        """发布沙箱输出目录中的指定文件。"""
+        status, result = self.client.request("POST", f"{self.session_path}/artifacts/files", {"filename": filename})
+        artifact_id = result.get("artifact_id")
+        if status != 201 or not isinstance(artifact_id, str) or not ARTIFACT_ID_PATTERN.fullmatch(artifact_id):
+            detail = result.get("error") or result.get("infrastructure_error") or "没有取得有效的产物 ID"
+            raise SandboxError(f"发布文件失败（HTTP {status}）：{detail}")
+        if self.trace:
+            self.trace("沙箱产物", result)
+        return result
+
     def download_report(self, artifact_id: str) -> bytes:
         """下载这个会话下的报告副本。"""
         return self.client.download(f"{self.session_path}/artifacts/{artifact_id}")
@@ -62,15 +72,20 @@ class SandboxEnvironment:
     def close(self) -> None:
         """任务结束后释放本次运行自动申请的沙箱。"""
         if self.release_on_exit and self.open_requested:
-            status, result = self.client.request("DELETE", self.session_path)
-            if status != 200 or not result.get("released"):
-                detail = result.get("error") or result.get("infrastructure_error")
-                raise SandboxError(f"释放沙箱失败（HTTP {status}）：{detail}")
-            if self.trace:
-                self.trace("沙箱释放", result)
+            self.release()
+
+    def release(self) -> None:
+        status, result = self.client.request("DELETE", self.session_path)
+        if status != 200 or not result.get("released"):
+            detail = result.get("error") or result.get("infrastructure_error")
+            raise SandboxError(f"释放沙箱失败（HTTP {status}）：{detail}")
+        if self.trace:
+            self.trace("沙箱释放", result)
 
     def execute(self, action: dict, cwd: str = "") -> dict:
         """在会话容器里执行一条命令，并转换为模型可读的观察。"""
+        if action.get("name", "bash") != "bash":
+            return {"output": "", "returncode": 1, "exception_info": "未知工具"}
         command = action.get("command")
         if cwd or not isinstance(command, str) or not command.strip() or "\x00" in command:
             return {"output": "", "returncode": None, "exception_info": "请在 /workspace 提交非空的 Bash 命令"}
@@ -84,19 +99,17 @@ class SandboxEnvironment:
         state = result.get("state")
         detail = result.get("infrastructure_error") or result.get("error")
         if status in {400, 413}:
-            return {"output": "", "returncode": None, "exception_info": detail or f"HTTP {status}"}
+            return {"output": "", "returncode": None, "exception_info": detail or f"HTTP {status}",
+                    "extra": {"sandbox_state": "rejected", "execution_id": execution_id}}
         if status != 200 or state not in {"succeeded", "failed"}:
             outcome = ": ".join(str(value) for value in (state, detail) if value)
-            raise SandboxError(f"沙箱命令未完成（HTTP {status}，execution_id={execution_id}）：{outcome}")
+            diagnostic = {"timed_out": "timed_out", "running": "unknown", "interrupted": "unknown"}.get(state, "error")
+            raise SandboxExecutionError(f"沙箱命令未完成（HTTP {status}，execution_id={execution_id}）：{outcome}",
+                                        state=diagnostic, execution_id=execution_id)
 
         stdout, stderr, returncode = result["stdout"], result["stderr"], result["exit_code"]
-        if stdout.lstrip().startswith(SUBMISSION_MARKER) and not result.get("stdout_truncated"):
-            try:
-                args = shlex.split(command)
-            except ValueError:
-                args = []
-            if args[:2] == ["echo", SUBMISSION_MARKER] or args[:3] == ["printf", r"%s\n", SUBMISSION_MARKER]:
-                check_submission(stdout, returncode)
+        if not result.get("stdout_truncated"):
+            check_bash_submission(command, stdout, returncode)
         output = stdout
         if result.get("stdout_truncated"):
             output += "\n[stdout truncated]\n"

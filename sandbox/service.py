@@ -71,6 +71,11 @@ class SessionStore:
                     PRIMARY KEY (session_id, execution_id)
                 )"""
             )
+            db.execute("""CREATE TABLE IF NOT EXISTS published_artifacts (
+                session_id TEXT NOT NULL, artifact_id TEXT NOT NULL, filename TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY (session_id, artifact_id)
+            )""")
             db.execute("UPDATE executions SET state = 'interrupted' WHERE state = 'running'")
 
     def get(self, session_id):
@@ -298,14 +303,28 @@ class SandboxService:
             self._ready(record)
         return {"path": path, "size_bytes": len(content)}
 
-    def publish_report(self, session_id):
+    def publish_report(self, session_id, filename="report.txt"):
         """收集沙箱报告并发布一个与容器生命周期独立的副本。"""
         with self._lock_for(session_id):
             record, sandbox = self._require_ready_sandbox(session_id)
-            content = sandbox_files.collect_report(sandbox)
+            content = sandbox_files.collect_report(sandbox, filename)
             self._ready(record)
             artifact_id = sandbox_files.publish_report(self.artifacts, session_id, content)
-        return {"artifact_id": artifact_id, "size_bytes": len(content)}
+            try:
+                with closing(sqlite3.connect(self.store.database)) as db, db:
+                    db.execute("INSERT INTO published_artifacts(session_id, artifact_id, filename, size_bytes) VALUES (?, ?, ?, ?)",
+                               (session_id, artifact_id, filename, len(content)))
+            except sqlite3.Error:
+                (self.artifacts / session_id / artifact_id).unlink(missing_ok=True)
+                raise
+        return {"artifact_id": artifact_id, "filename": filename, "size_bytes": len(content)}
+
+    def list_artifacts(self, session_id):
+        """列出本会话已经发布的产物，容器释放后仍可查询。"""
+        with closing(sqlite3.connect(self.store.database)) as db:
+            db.row_factory = sqlite3.Row
+            rows = db.execute("SELECT artifact_id, filename, size_bytes, created_at FROM published_artifacts WHERE session_id = ? ORDER BY rowid", (session_id,))
+            return {"artifacts": [dict(row) for row in rows]}
 
     def read_artifact(self, session_id, artifact_id):
         """按会话和产物 ID 查询已经发布的报告。"""
@@ -452,6 +471,13 @@ class SandboxHandler(BaseHTTPRequestHandler):
                 return HTTPStatus.OK, self.service.put_input(session, filename, data)
             case "POST", ["sandboxes", session, "artifacts"]:
                 return HTTPStatus.CREATED, self.service.publish_report(self._session_id(session))
+            case "POST", ["sandboxes", session, "artifacts", "files"]:
+                request = self._json_body()
+                if set(request) != {"filename"} or not isinstance(request["filename"], str):
+                    raise RequestError(HTTPStatus.BAD_REQUEST, "请求必须包含 filename")
+                return HTTPStatus.CREATED, self.service.publish_report(self._session_id(session), request["filename"])
+            case "GET", ["sandboxes", session, "artifacts"]:
+                return HTTPStatus.OK, self.service.list_artifacts(self._session_id(session))
             case "GET", ["sandboxes", session, "artifacts", artifact_id]:
                 return HTTPStatus.OK, self.service.read_artifact(self._session_id(session), artifact_id)
             case "POST", ["sandboxes", session, "artifacts", artifact_id, "restore"]:

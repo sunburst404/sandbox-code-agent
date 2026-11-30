@@ -1,3 +1,5 @@
+import shlex
+
 from agent_app.exceptions import Submitted
 
 
@@ -14,3 +16,15 @@ def check_submission(stdout: str, returncode: int | None) -> None:
             "content": submission,
             "extra": {"exit_status": "Submitted", "submission": submission},
         })
+
+
+def check_bash_submission(command: str, stdout: str, returncode: int | None) -> None:
+    """仅将显式提交命令的输出识别为任务结束信号。"""
+    if not stdout.lstrip().startswith(SUBMISSION_MARKER):
+        return
+    try:
+        args = shlex.split(command)
+    except ValueError:
+        return
+    if args[:2] == ["echo", SUBMISSION_MARKER] or args[:3] == ["printf", r"%s\n", SUBMISSION_MARKER]:
+        check_submission(stdout, returncode)

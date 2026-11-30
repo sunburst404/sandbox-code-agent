@@ -1,63 +1,13 @@
 """单机沙箱的文件传输与本地报告发布。"""
 
 import os
-import re
 import subprocess
 import tempfile
-import textwrap
 import uuid
 from http import HTTPStatus
 
-
-MAX_INPUT_BYTES = 1024 * 1024
-MAX_REPORT_BYTES = 1024 * 1024
-REPORT_PATH = "/workspace/output/report.txt"
-ARTIFACT_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
-
-WRITE_INPUT = textwrap.dedent("""\
-    import os
-    import shutil
-    import sys
-    import uuid
-
-    os.makedirs('/workspace/input', exist_ok=True)
-    directory = os.open('/workspace/input', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    temporary = '.upload-' + uuid.uuid4().hex
-    try:
-        descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory)
-        with os.fdopen(descriptor, 'wb') as target:
-            shutil.copyfileobj(sys.stdin.buffer, target)
-        os.replace(temporary, sys.argv[1], src_dir_fd=directory, dst_dir_fd=directory)
-    finally:
-        try:
-            os.unlink(temporary, dir_fd=directory)
-        except FileNotFoundError:
-            pass
-        os.close(directory)
-    """)
-
-READ_REPORT = textwrap.dedent("""\
-    import os
-    import stat
-    import sys
-
-    try:
-        directory = os.open('/workspace/output', os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-        descriptor = os.open('report.txt', os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-        with os.fdopen(descriptor, 'rb') as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode):
-                sys.exit('report-not-regular')
-            limit = int(sys.argv[1])
-            content = source.read(limit + 1)
-    except FileNotFoundError:
-        sys.exit('report-missing')
-    except OSError:
-        sys.exit('report-not-regular')
-
-    if len(content) > limit:
-        sys.exit('report-too-large')
-    sys.stdout.buffer.write(content)
-    """)
+from agent_app.sandbox_contract import ARTIFACT_ID_PATTERN, MAX_INPUT_BYTES, MAX_REPORT_BYTES, REPORT_PATH, input_path
+from agent_app.sandbox_file_commands import READ_REPORT, WRITE_INPUT
 
 
 class SandboxFileError(Exception):
@@ -65,19 +15,6 @@ class SandboxFileError(Exception):
         """保存可以直接返回给调用方的文件操作错误。"""
         super().__init__(message)
         self.status = status
-
-
-def input_path(filename: str) -> str:
-    """只允许输入目录下一层文件名，避免上传路径越界。"""
-    if (
-        filename in {"", ".", ".."}
-        or "/" in filename
-        or "\\" in filename
-        or any(ord(char) < 32 or ord(char) == 127 for char in filename)
-        or len(filename.encode("utf-8")) > 255
-    ):
-        raise ValueError("输入文件名必须是单个合法文件名，且不超过 255 个 UTF-8 字节")
-    return f"/workspace/input/{filename}"
 
 
 def write_input(sandbox, filename, content):
@@ -90,17 +27,21 @@ def write_input(sandbox, filename, content):
         raise RuntimeError(f"写入沙箱输入失败：{completed.stderr.decode(errors='replace').strip()}")
 
 
-def collect_report(sandbox):
-    """从沙箱读取固定报告，在读取端限制最多复制 1 MiB。"""
+def collect_report(sandbox, filename="report.txt"):
+    """从沙箱输出目录读取一个普通文件，最多复制 1 MiB。"""
+    try:
+        input_path(filename)
+    except (ValueError, UnicodeError) as error:
+        raise SandboxFileError(HTTPStatus.BAD_REQUEST, "输出文件名无效") from error
     completed = subprocess.run(
-        ["docker", "exec", sandbox.container_id, "python3", "-I", "-c", READ_REPORT, str(MAX_REPORT_BYTES)],
+        ["docker", "exec", sandbox.container_id, "python3", "-I", "-c", READ_REPORT, str(MAX_REPORT_BYTES), filename],
         capture_output=True, timeout=10,
     )
     if completed.returncode == 0:
         return completed.stdout
     detail = completed.stderr.decode(errors="replace").strip()
     if detail == "report-missing":
-        raise SandboxFileError(HTTPStatus.NOT_FOUND, "沙箱里还没有 output/report.txt")
+        raise SandboxFileError(HTTPStatus.NOT_FOUND, f"沙箱输出目录中没有文件：{filename}")
     if detail == "report-not-regular":
         raise SandboxFileError(HTTPStatus.BAD_REQUEST, "报告必须是输出目录中的普通文件")
     if detail == "report-too-large":

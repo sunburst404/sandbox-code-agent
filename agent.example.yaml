@@ -7,3 +7,10 @@ base_url: ""
 sandbox_port: 18089
 # Agent 连接的服务地址；设置后覆盖 sandbox_port。当前服务监听本机回环地址。
 # sandbox_url: "http://127.0.0.1:18089"
+# sandbox_backend: "opensandbox"  # 旧沙箱服务可指定 docker。
+# opensandbox_url: "http://127.0.0.1:18088"
+# opensandbox_api_key: ""  # 留空时读取 OPEN_SANDBOX_API_KEY。
+# opensandbox_image: "python:3.12-slim"  # 镜像需要 /bin/bash 和 python3。
+command_timeout_seconds: 10  # OpenSandbox 单条 Bash 命令时限。
+sandbox_ttl_seconds: 600    # OpenSandbox 自创建起的有效期，至少 60 秒。
+model_timeout_seconds: 90   # 单次模型 API 请求时限。

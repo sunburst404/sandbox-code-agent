@@ -26,6 +26,20 @@ BASH_TOOL = {
     },
 }
 
+SUBMIT_TOOL = {
+    "type": "function",
+    "function": {
+        "name": "submit",
+        "description": "Finish the task and return the final answer to the user. Call after completing the work and publishing any required files.",
+        "parameters": {
+            "type": "object",
+            "properties": {"answer": {"type": "string", "description": "Final answer for the user"}},
+            "required": ["answer"],
+            "additionalProperties": False,
+        },
+    },
+}
+
 
 def parse_toolcall_actions(
     tool_calls: list, *, format_error_template: str, template_kwargs: dict | None = None
@@ -58,21 +72,15 @@ def parse_toolcall_actions(
             args = json.loads(tool_call.function.arguments)
         except Exception as e:
             error_msg = f"Error parsing tool call arguments: {e}."
-        if tool_call.function.name != "bash":
-            error_msg += f"Unknown tool '{tool_call.function.name}'."
-        if not isinstance(args, dict) or "command" not in args:
-            error_msg += "Missing 'command' argument in bash tool call."
+        if not isinstance(args, dict):
+            error_msg += "Tool arguments must be a JSON object."
+        action = {"name": tool_call.function.name, "arguments": args if isinstance(args, dict) else {},
+                  "tool_call_id": tool_call.id}
         if error_msg:
-            raise FormatError(
-                {
-                    "role": "user",
-                    "content": Template(format_error_template, undefined=StrictUndefined).render(
-                        actions=[], error=error_msg.strip(), has_tool_calls=True, **template_kwargs
-                    ),
-                    "extra": {"interrupt_type": "FormatError"},
-                }
-            )
-        actions.append({"command": args["command"], "tool_call_id": tool_call.id})
+            action["error"] = error_msg.strip()
+        if tool_call.function.name == "bash" and isinstance(args, dict):
+            action["command"] = args.get("command")
+        actions.append(action)
     return actions
 
 
