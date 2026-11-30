@@ -1,6 +1,5 @@
 # Sandbox Code Agent
 
-基于 OpenSandbox 的单机 Code Agent，支持沙箱执行、工作区复用、持久对话和产物交付。模型通过 LiteLLM 调用。Agent 主体来自 [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) 的 `04d809ceab9df28f9adaed044884180159172930`，见 [MIT 许可证](LICENSE.md)。
 
 ## 安装
 
