@@ -103,14 +103,20 @@ class Conversation:
         with closing(sqlite3.connect(self.database)) as db:
             return db.execute("SELECT artifact_id, filename, created_at FROM artifacts WHERE conversation_id = ? ORDER BY rowid", (self.id,)).fetchall()
 
-    def publish_artifact(self, filename: str, content: bytes) -> dict:
+    def publish_artifact(self, filename: str, content: bytes, *, artifact_id: str | None = None) -> dict:
         """在一个事务里保存已发布产物及其字节。"""
-        artifact_id = uuid4().hex
+        artifact_id = artifact_id or uuid4().hex
         with closing(sqlite3.connect(self.database)) as db, db:
-            db.execute(
-                "INSERT INTO local_artifacts(conversation_id, artifact_id, filename, content) VALUES (?, ?, ?, ?)",
+            inserted = db.execute(
+                "INSERT INTO local_artifacts(conversation_id, artifact_id, filename, content) VALUES (?, ?, ?, ?) "
+                "ON CONFLICT(conversation_id, artifact_id) DO NOTHING",
                 (self.id, artifact_id, filename, content),
-            )
+            ).rowcount
+            if not inserted:
+                existing = db.execute("SELECT filename, content FROM local_artifacts WHERE conversation_id = ? AND artifact_id = ?",
+                                      (self.id, artifact_id)).fetchone()
+                if existing != (filename, content):
+                    raise ConversationError(f"产物 ID 已存在但文件内容不同：{artifact_id}")
         return {"artifact_id": artifact_id, "filename": filename, "size_bytes": len(content)}
 
     def local_artifacts(self) -> list[dict]:

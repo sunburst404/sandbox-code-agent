@@ -6,14 +6,14 @@ agent:
     Complete this user task: {{task}}
 
     Bash runs in {{ execution_location | default("the configured local environment") }}. Calls share files and use separate shell processes.
-    {% if fresh_workspace | default(false) %}
-    This is a new workspace. Bring in any needed files from available inputs or published artifacts.
-    {% endif %}
-    {% if input_paths | default(none) %}
-    User-supplied files already in the workspace: {{ input_paths | tojson }}.
+    {% if input_files | default(none) %}
+    Authorized local inputs and their paths when Bash starts: {{ input_files | tojson }}. Use read_input with the filename as input_name to read the text directly on the host.
     {% endif %}
     {% if has_input_dir | default(false) %}
-    For additional local inputs, use list_inputs and upload_input to select the files you need.
+    Use list_inputs to discover authorized files. Use read_input with a file_id to read text locally, or upload_input to copy the file when sandbox execution needs it.
+    {% endif %}
+    {% if input_files | default(none) or has_input_dir | default(false) %}
+    Use read_input with view=table to inspect CSV columns, row count, and sample rows before running code if those details are sufficient.
     {% endif %}
     {% if available_artifacts | default(none) %}
     Published artifacts: {{ available_artifacts | tojson }}. Use restore_artifact with an ID to use one.
@@ -26,6 +26,9 @@ agent:
     {% endif %}
     {% if has_output_dir | default(false) %}
     To deliver {% if report_path | default(none) %}other requested{% else %}requested{% endif %} files, write them in /workspace/output/ and call publish_file for each.
+    {% endif %}
+    {% if delegation_enabled | default(false) %}
+    Choose bash for work you can perform directly in this workspace. For a self-contained task with file deliverables, you may instead call delegate_job with a goal, the required output filenames, and at most one authorized input. The delegated workspace is separate. The tool saves those outputs to the user's directory. If a job is pending or collection fails, use its job_id to continue collection. Verify that the requested artifacts were delivered before summarizing success.
     {% endif %}
     Use a tool call to proceed. When finished, call submit on its own with your final answer as the answer argument.
   step_limit: 0

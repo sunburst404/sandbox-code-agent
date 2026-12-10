@@ -26,6 +26,8 @@ class Settings:
     command_timeout_seconds: int = 10
     sandbox_ttl_seconds: int = 600
     model_timeout_seconds: int = 90
+    capability_sandbox_url: str | None = None
+    delegation_wait_seconds: int = 120
 
 
 def validate_opensandbox_url(value: str) -> str:
@@ -99,7 +101,12 @@ def load_settings(path: Path | None = None) -> Settings:
             raise SettingsError(f"{name} 必须是非空字符串")
         values[name] = value.strip()
     values["opensandbox_url"] = validate_opensandbox_url(values["opensandbox_url"])
-    for name, minimum in (("command_timeout_seconds", 1), ("sandbox_ttl_seconds", 60), ("model_timeout_seconds", 1)):
+    capability_url = data.get("capability_sandbox_url")
+    if capability_url is not None and (not isinstance(capability_url, str) or not capability_url.strip()):
+        raise SettingsError("capability_sandbox_url 必须是非空字符串")
+    values["capability_sandbox_url"] = capability_url.strip() if capability_url is not None else None
+    for name, minimum in (("command_timeout_seconds", 1), ("sandbox_ttl_seconds", 60),
+                          ("model_timeout_seconds", 1), ("delegation_wait_seconds", 1)):
         value = data.get(name, getattr(Settings, name))
         if type(value) is not int or value < minimum:
             raise SettingsError(f"{name} 必须是大于等于 {minimum} 的整数（秒）")

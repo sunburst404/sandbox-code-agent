@@ -1,6 +1,7 @@
 """运行精简版上游 Agent。"""
 import argparse
 import json
+import os
 import sqlite3
 import sys
 from functools import partial
@@ -59,7 +60,7 @@ def main():
     parser.add_argument("--list-artifacts", action="store_true", help="列出对话已发布的报告")
     parser.add_argument("--download-artifact", metavar="ID", help="下载对话已发布的报告")
     parser.add_argument("--input", type=Path, metavar="FILE", action="append", default=[],
-                        help="上传本机文件到沙箱的 /workspace/input/，可重复使用")
+                        help="授权 Agent 读取本机输入文件，可重复使用")
     parser.add_argument("--output", type=Path, metavar="PATH", help="将沙箱生成的 report.txt 保存到本机指定路径")
     parser.add_argument("--step-limit", type=int, default=20)
     parser.add_argument("-v", "--verbose", action="store_true", help="将模型和沙箱交互保存为 JSON 日志")
@@ -126,7 +127,7 @@ def main():
     from agent_app.history import compact_history
     from agent_app.run_state import RunCheckpoint, attempt_details, record_download, record_release, resume_task, run_summaries
     from agent_app.sandbox_client import SandboxError
-    from agent_app.sandbox_contract import REPORT_PATH
+    from agent_app.sandbox_contract import REPORT_PATH, input_path
     from agent_app.utils.progress import RunProgress
     from agent_app.utils.task_files import TaskFileError, check_report_destination, read_input_files
     from agent_app.utils.trace import JsonTrace
@@ -137,6 +138,8 @@ def main():
     sandbox = None
     conversation = None
     checkpoint = None
+    workspace_requested = False
+    workspace_ready = False
     attempt_status = "Failed"
     submission = ""
     exit_code = 0
@@ -234,13 +237,17 @@ def main():
         from agent_app.agents.default import DefaultAgent
         from agent_app.environments.local import LocalEnvironment
         from agent_app.environments.sandbox import SandboxEnvironment
-        from agent_app.file_tools import FileTools, LIST_INPUTS, PUBLISH_FILE, RESTORE_ARTIFACT, UPLOAD_INPUT
+        from agent_app.file_tools import FileTools, LIST_INPUTS, PUBLISH_FILE, READ_INPUT, RESTORE_ARTIFACT, UPLOAD_INPUT
         from agent_app.models.litellm_model import LitellmModel
 
         config = yaml.safe_load((package_dir / "config" / "default.yaml").read_text(encoding="utf-8"))
         config["agent"]["step_limit"] = args.step_limit
         config["model"].setdefault("model_kwargs", {}).update(timeout=settings.model_timeout_seconds, num_retries=0)
-        input_paths = []
+        delegation_client = None
+        if settings.capability_sandbox_url and output_dir and args.output is None:
+            from agent_app.delegation import CapabilityClient
+
+            delegation_client = CapabilityClient(settings.capability_sandbox_url, os.environ.get("CAPABILITY_SANDBOX_ADMIN_TOKEN", ""))
         publisher = None
         automatic_publisher = None
         available_artifacts = []
@@ -269,27 +276,35 @@ def main():
                 sandbox = SandboxEnvironment(sandbox_url, args.conversation or args.session_id, trace=trace)
                 publisher = partial(publish_docker, sandbox, conversation)
                 automatic_publisher = partial(publisher, automatic=True)
-            environment = sandbox
-            progress("沙箱启动", {"backend": backend})
-            if args.reuse_workspace:
-                sandbox.start(conversation.workspace(opensandbox_url, settings.opensandbox_image), reuse_requested=True)
-            else:
-                sandbox.start()
-                retains_workspace = backend == "docker" and not sandbox.release_on_exit
-            checkpoint.set_cleanup("pending", backend=backend, sandbox_id=sandbox.session_id,
-                                   server=opensandbox_url if backend == "opensandbox" else sandbox_url)
-            if checkpoint.state["workspace"] is not None:
-                checkpoint.set_workspace({**checkpoint.state["workspace"], "sandbox_id": sandbox.session_id,
-                                          "expires_at": sandbox.workspace_expires_at})
-            if args.reuse_workspace:
-                conversation.save_workspace(opensandbox_url, settings.opensandbox_image, sandbox.session_id,
-                                            sandbox.workspace_expires_at)
-                sandbox.retain_workspace = True
-                retains_workspace = True
-            print(f"沙箱会话：{sandbox.session_id}", flush=True)
-            if trace and conversation is not None:
-                trace("对话沙箱绑定", {"conversation_id": conversation.id, "session_id": sandbox.session_id, "backend": backend})
-            input_paths = [sandbox.upload_file(name, content) for name, content in input_files.items()]
+            def ensure_workspace() -> None:
+                nonlocal workspace_requested, workspace_ready, retains_workspace
+                if workspace_ready:
+                    return
+                if workspace_requested:
+                    raise SandboxError("直接执行工作区初始化未完成")
+                workspace_requested = True
+                progress("沙箱启动", {"backend": backend})
+                if args.reuse_workspace:
+                    sandbox.start(conversation.workspace(opensandbox_url, settings.opensandbox_image), reuse_requested=True)
+                else:
+                    sandbox.start()
+                    retains_workspace = backend == "docker" and not sandbox.release_on_exit
+                checkpoint.set_cleanup("pending", backend=backend, sandbox_id=sandbox.session_id,
+                                       server=opensandbox_url if backend == "opensandbox" else sandbox_url)
+                if checkpoint.state["workspace"] is not None:
+                    checkpoint.set_workspace({**checkpoint.state["workspace"], "sandbox_id": sandbox.session_id,
+                                              "expires_at": sandbox.workspace_expires_at})
+                if args.reuse_workspace:
+                    conversation.save_workspace(opensandbox_url, settings.opensandbox_image, sandbox.session_id,
+                                                sandbox.workspace_expires_at)
+                    sandbox.retain_workspace = True
+                    retains_workspace = True
+                print(f"沙箱会话：{sandbox.session_id}", flush=True)
+                if trace and conversation is not None:
+                    trace("对话沙箱绑定", {"conversation_id": conversation.id, "session_id": sandbox.session_id, "backend": backend})
+                for name, content in input_files.items():
+                    sandbox.upload_file(name, content)
+                workspace_ready = True
 
         model = LitellmModel(
             model_name=model_name, trace=trace,
@@ -297,25 +312,37 @@ def main():
             base_url=settings.base_url if use_config_credentials else None,
             **config.get("model", {}),
         )
-        if sandbox is not None and conversation is not None:
-            if backend == "opensandbox":
+        if sandbox is not None:
+            if backend == "opensandbox" and conversation is not None:
                 available_artifacts = [{"artifact_id": item["artifact_id"], "filename": item["filename"]}
                                        for item in conversation.local_artifacts()[-20:]]
-                if available_artifacts:
+                if available_artifacts or delegation_client:
                     model.tools.append(RESTORE_ARTIFACT)
             automatic_report = Path(REPORT_PATH).name if backend == "opensandbox" and args.output is not None else None
             environment = FileTools(sandbox, conversation, input_dir, output_dir, publisher=partial(checkpoint.publish, publisher),
-                                    automatic_report=automatic_report, restore_enabled=bool(available_artifacts))
+                                    automatic_report=automatic_report,
+                                    restore_enabled=backend == "opensandbox" and bool(available_artifacts or delegation_client),
+                                    input_files=input_files, ensure_workspace=ensure_workspace)
+            if input_files or input_dir:
+                model.tools.append(READ_INPUT)
             if input_dir:
                 model.tools.extend([LIST_INPUTS, UPLOAD_INPUT])
             if output_dir:
                 model.tools.append(PUBLISH_FILE)
+            if delegation_client:
+                from agent_app.delegation import DELEGATE_JOB, DelegateJob
+
+                environment.delegate = DelegateJob(delegation_client, checkpoint, environment, input_files,
+                                                   wait_seconds=settings.delegation_wait_seconds, progress=progress)
+                model.tools.append(DELEGATE_JOB)
         agent = DefaultAgent(model, environment, on_action=checkpoint.observe if conversation else None,
                              on_progress=progress, **config["agent"])
         try:
-            result = agent.run(args.task, history=request_history, input_paths=input_paths,
+            result = agent.run(args.task, history=request_history,
+                               input_files={name: input_path(name) for name in input_files},
                                has_input_dir=bool(input_dir), has_output_dir=bool(output_dir),
                                available_artifacts=available_artifacts, resume_info=resume_info,
+                               delegation_enabled=delegation_client is not None,
                                report_path=REPORT_PATH if args.output is not None else None)
         except AuthenticationError:
             attempt_status = "AuthenticationError"
@@ -341,6 +368,7 @@ def main():
                     saved.append({"role": "assistant", "content": submission})
                     conversation.save_messages(saved)
                 if automatic_publisher is not None and args.output is not None:
+                    ensure_workspace()
                     checkpoint.publish(automatic_publisher, Path(REPORT_PATH).name, args.output)
             else:
                 exit_code = 1
@@ -382,7 +410,7 @@ def main():
             trace("运行错误", {"type": type(error).__name__, "message": str(error)})
         raise
     finally:
-        if sandbox is not None:
+        if workspace_requested:
             cleanup = checkpoint.state["cleanup"]
             if backend == "opensandbox":
                 has_sandbox = sandbox.session_id is not None

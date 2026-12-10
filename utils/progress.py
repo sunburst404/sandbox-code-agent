@@ -46,6 +46,8 @@ class RunProgress:
                 text = f"{action}（{details}）"
             case "模型轮次开始":
                 text = f"第 {data['round']} 轮 · 等待模型"
+            case "沙箱委托状态":
+                text = f"委托任务 {data['job_id']}（{data['status']}）"
             case "工具执行开始":
                 text = f"第 {data['round']} 轮 · 执行 {data['tool']!r}"
             case "模型轮次结果" | "工具执行结果":

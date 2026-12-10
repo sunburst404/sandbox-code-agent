@@ -4,6 +4,16 @@ Sandbox Code Agent 是一个单机代码执行 Agent。你可以用自然语言�
 
 项目支持持久对话和工作区复用，可以接着上一轮的文件继续做。已交付的产物保存在本地，沙箱释放后仍可按 ID 下载。终端会实时显示执行进度，JSON 日志可用于回看模型请求、工具调用和失败原因。
 
+## 支持的沙箱
+
+Agent 支持两种 Bash 执行后端，并可同时接入独立的 Capability Sandbox 来委托任务。
+
+| 运行方式 | 如何启用 | 用途 |
+| --- | --- | --- |
+| OpenSandbox 托管（默认） | `--sandbox-backend opensandbox`，也可省略 | 由 OpenSandbox 服务管理容器。Agent 可连接本机启动或已有的服务，按需创建工作区，也可按对话复用未到期的工作区。 |
+| 自建 Docker 沙箱 | 运行 `agent-app-sandbox`，再用 `--sandbox-backend docker` | 由项目自带的 HTTP 服务管理容器，支持会话复用、空闲回收，以及按执行 ID 查询结果。 |
+| Capability Sandbox（可选委托） | 配置独立服务并启用 `delegate_job`，见下方示例 | 外层模型把任务和授权输入交给独立沙箱内的 Agent，收回指定产物。纯委托任务可以直接交付，无需启动 Bash 工作区。 |
+
 ## 安装
 
 在仓库根目录用 Python 3.10 或更新版本安装。
@@ -14,7 +24,7 @@ python3 -m venv .venv
 .venv/bin/agent-app --help
 ```
 
-`--sandbox-backend docker` 选用项目自带的 Docker 沙箱服务。`--allow-local-shell` 启用宿主机 Bash 调试。
+`--allow-local-shell` 启用宿主机 Bash 调试。
 
 ## 本机配置
 
@@ -30,9 +40,9 @@ sandbox_ttl_seconds: 600
 model_timeout_seconds: 90
 ```
 
-`command_timeout_seconds` 限制 OpenSandbox 内单次 Bash 执行。`sandbox_ttl_seconds` 从沙箱创建起计算，最少 60 秒，且应大于命令时限。服务端也可能限制允许的 TTL 上限。`model_timeout_seconds` 独立传给单次模型 API 请求，模型请求超时会记录为 `ModelTimeout` 并结束本轮。旧 Docker 后端的 Bash 和空闲回收时限通过 `agent-app-sandbox --command-timeout` 和 `--idle-ttl` 设置。
+`command_timeout_seconds` 限制 OpenSandbox 内单次 Bash 执行。`sandbox_ttl_seconds` 从沙箱创建起计算，最少 60 秒，且应大于命令时限。服务端也可能限制允许的 TTL 上限。`model_timeout_seconds` 独立传给单次模型 API 请求，模型请求超时会记录为 `ModelTimeout` 并结束本轮。自建 Docker 沙箱的 Bash 和空闲回收时限通过 `agent-app-sandbox --command-timeout` 和 `--idle-ttl` 设置。
 
-## 启动 OpenSandbox 并运行任务
+## 使用 OpenSandbox 托管沙箱（默认）
 
 在同一台机器上准备 Docker 和 `uv`，然后在仓库根目录生成 OpenSandbox 的 Docker 配置。已有 OpenSandbox 服务时，可以直接在 `agent.local.yaml` 填写该服务的地址和密钥。 [OpenSandbox 快速开始](https://github.com/opensandbox-group/OpenSandbox#getting-started)
 
@@ -55,7 +65,7 @@ uvx opensandbox-server --config ./opensandbox.local.toml
   --task '在工作区创建一份内容为 hello 的笔记，核对文件内容并报告工作目录。'
 ```
 
-Agent 默认每轮创建一个沙箱，在任务退出时请求销毁。指定 `--reuse-workspace` 可续用未到期的工作区。同轮命令从 `/workspace` 启动新的 Bash 进程，并共享文件。容器权限和网络隔离由 OpenSandbox 服务端配置决定。
+Agent 在首次需要直接使用工作区时创建沙箱，在任务退出时请求销毁。指定 `--reuse-workspace` 可续用未到期的工作区。同轮命令从 `/workspace` 启动新的 Bash 进程，并共享文件。容器权限和网络隔离由 OpenSandbox 服务端配置决定。
 
 模型用 `bash` 执行命令，完成任务后用 `submit` 提交给用户的最终答复。`submit` 由 Agent 在本机处理。指定 `--output` 时，CLI 在提交后导出固定报告。通过 `publish_file` 交付的其他文件在调用该工具时保存。
 
@@ -63,45 +73,24 @@ Agent 默认每轮创建一个沙箱，在任务退出时请求销毁。指定 `
 
 `--verbose` 或 `-v` 在任务结束时将带时间戳的交互记录写入当前目录的 `agent-trace.json`，再次运行会覆盖。可用 `--trace-file PATH` 指定其他文件。日志保留原始退出码，区分普通非零退出、确认的超时、信号终止和结果未知。运行达到限额时，日志会记录具体的限制项。日志会清理认证字段与 API Key，并记录任务及工具输出。
 
-## 启动 Docker 沙箱服务
+## 使用自建 Docker 沙箱
 
-使用旧的 Docker 后端时，需要可访问的本机 Docker 以及已准备好的 `python:3.12-slim` 镜像。镜像需要包含 `python3` 和 `/bin/bash`。
+需要可访问的本机 Docker 和 `python:3.12-slim` 镜像。在仓库根目录启动项目自带的沙箱服务。
 
 ```bash
 .venv/bin/agent-app-sandbox
 ```
 
-服务默认监听 `127.0.0.1:18089`，把沙箱状态和执行记录存到 `~/.local/state/agent-app/sandboxes.sqlite3`。可用 `--db` 指定数据库，或用 `--port` 修改端口。Bash 默认超时 5 秒，可用 `--command-timeout` 调整。Agent 用 `--sandbox-backend docker`，可用 `--sandbox-port` 或 `--sandbox-url` 指定服务地址。
+服务默认监听 `127.0.0.1:18089`，将容器状态和执行记录保存在 `~/.local/state/agent-app/sandboxes.sqlite3`。可以用 `--db` 或 `--port` 修改。Bash 默认超时 5 秒，容器默认空闲 300 秒后回收。
 
-在另一终端创建沙箱，执行命令，查询结果并释放容器。
-
-```bash
-base=http://127.0.0.1:18089
-curl -fsS "$base/sandboxes" -H 'Content-Type: application/json' \
-  -d '{"session_id":"demo"}'
-curl -fsS "$base/sandboxes/demo/commands" -H 'Content-Type: application/json' \
-  -d '{"execution_id":"demo-1","command":"pwd; echo hello"}'
-curl -fsS "$base/sandboxes/demo/executions/demo-1"
-curl -fsS -X DELETE "$base/sandboxes/demo"
-```
-
-执行结果包含退出码以及各自最多保留 16 KiB 原始字节的 stdout 和 stderr。容器释放后，SQLite 仍保留执行记录。Python 执行、CSV 上传和报告产物接口也在服务中。
-
-## 用 Docker 后端运行模型任务
-
-让沙箱服务继续运行。在另一个 Bash 终端进入仓库根目录。下面以 DeepSeek 为例，把 API Key 输入到终端提示中，输入内容不会回显。
+在另一终端运行 Agent。模型和凭据沿用 `agent.local.yaml`，可通过 `--sandbox-port` 或 `--sandbox-url` 指定服务地址。
 
 ```bash
-read -rs -p 'DeepSeek API Key: ' DEEPSEEK_API_KEY
-echo
-export DEEPSEEK_API_KEY
-.venv/bin/agent-app --sandbox-backend docker --model deepseek/deepseek-flash \
-  --task '在沙箱里将 hello 写入 note.txt，再用另一次 Bash 调用读取该文件，并报告工作目录和读到的内容。'
+.venv/bin/agent-app --sandbox-backend docker --session-id demo \
+  --task '在工作区创建一份内容为 hello 的笔记，核对文件内容并报告工作目录。'
 ```
 
-输出会先显示沙箱会话 ID，成功时显示 `状态：Submitted` 和模型提交的答案。这个示例应报告 `/workspace` 和 `hello`。模型请求从 Agent 进程发出，任务命令在容器中运行。服务端口改动时给 Agent 传入 `--sandbox-port`。
-
-Docker 可用 `--session-id demo` 在空闲回收前复用容器中的工作区。延续模型历史用 `--conversation`。
+再次使用 `--session-id demo` 可在空闲回收前复用容器中的文件。需要同时延续模型历史时，用 `--conversation` 代替 `--session-id`。执行结果可按执行 ID 查询，容器回收后执行记录仍保存在 SQLite 中。
 
 ## 上传文件并导出报告
 
@@ -114,31 +103,13 @@ Docker 可用 `--session-id demo` 在空闲回收前复用容器中的工作区�
   cat examples/output/report.txt
 ```
 
-`--input` 可以重复传入。文件按原名放到 `/workspace/input/`，例如上面的 CSV 在容器里是 `/workspace/input/sales.csv`。上传按字节传输，不限制扩展名，每个文件最多 1 MiB，同一次任务中的输入文件名要互不相同。能否读取某种格式取决于容器里可用的程序。
+`--input` 可以重复传入。Agent 能在宿主直接读取这些授权输入。`read_input` 支持分页读取 UTF-8 文本，以及用 `view=table` 获取 CSV 列名、数据记录数和样本行。读取和预览可以在 OpenSandbox 服务未启动时完成。
+
+首次需要直接使用工作区时，`--input` 的文件按原名上传到 `/workspace/input/`。上传按字节传输，每个文件最多 1 MiB，同一次任务中的输入文件名要互不相同。
 
 指定 `--output` 后，模型将报告写到 `/workspace/output/report.txt`。任务提交成功时，应用发布报告并将它下载到本机指定的路径，随后释放临时容器。报告上限为 1 MiB，且输出路径须为新路径。示例预期读到 `total=30`。
 
 搭配 `--conversation` 时，OpenSandbox 报告会登记为产物并显示 `artifact_id`。单次任务可用 `--output` 直接保存到本机。
-
-## 旧 Docker 沙箱服务的 HTTP 接口
-
-Agent 使用独立的 `sandbox_client.py` 调用服务。JSON 请求使用 `application/json`，文件上传使用 `application/octet-stream`。所有路径以配置的服务地址为前缀。
-
-| 方法和路径 | 用途 |
-| --- | --- |
-| `POST /sandboxes` | 以 `{"session_id":"..."}` 创建或复用沙箱。 |
-| `GET /sandboxes/{session_id}` | 查询绑定和容器状态。 |
-| `DELETE /sandboxes/{session_id}` | 释放容器和会话绑定。 |
-| `POST /sandboxes/{session_id}/commands` | 发送 `command` 和 `execution_id`，在容器内执行 Bash。 |
-| `GET /sandboxes/{session_id}/executions/{execution_id}` | 查询已记录的执行，包括 `running`、`succeeded`、`failed`、`timed_out`、`infrastructure_error` 和 `interrupted`。 |
-| `POST /sandboxes/{session_id}/input/{filename}` | 上传最多 1 MiB 的文件到 `/workspace/input/`。 |
-| `POST /sandboxes/{session_id}/artifacts` | 发布 `/workspace/output/report.txt`，返回 `artifact_id`。 |
-| `POST /sandboxes/{session_id}/artifacts/files` | 使用 `{"filename":"summary.txt"}` 发布 `/workspace/output/` 里指定的单个文件。 |
-| `GET /sandboxes/{session_id}/artifacts` | 按会话列出已登记的产物，包含文件名、大小和发布时间。 |
-| `GET /sandboxes/{session_id}/artifacts/{artifact_id}` | 下载已发布的报告。 |
-| `POST /sandboxes/{session_id}/artifacts/{artifact_id}/restore` | 将已发布报告导入当前容器。 |
-
-命令正常结束时，退出码为零或非零都以 HTTP `200` 返回，分别对应 `succeeded` 和 `failed`。执行超时或基础设施故障返回 `502`，服务重启后结果未知的执行返回 `interrupted`，提交接口返回 `409`。客户端预先生成执行 ID，连接断开时查询同一 ID，不自动重跑；未找到或仍在运行时向调用者报告未完成。上传和发布也可能在响应丢失后结果未知。
 
 ## 持久对话和目录绑定
 
@@ -204,7 +175,23 @@ Docker 对话可以在空闲回收前复用容器。Docker 产物保存在原沙
 
 `--verbose` 将文件工具调用、沙箱上传和发布记录写入 `agent-trace.json`。`--list-artifacts` 显示产物 ID、文件名、大小（字节）和发布时间。重复运行示例时可选择新的 `--output-dir`，避免与现有文件同名。
 
-文件选择和发布支持绑定目录下一层的普通文件，每个文件最多 1 MiB。模型选定文件后才会从目录上传。也可以用 `--input` 显式指定预上传文件，用 `--output` 在提交后自动导出固定报告。
+文件选择和发布支持绑定目录下一层的普通文件，每个文件最多 1 MiB。`read_input` 可以读取用 `list_inputs` 选中的文件，`upload_input` 可以将它带入沙箱。也可以用 `--input` 显式指定授权文件，用 `--output` 在提交后自动导出固定报告。
+
+## 委托给 Capability Sandbox 内置 Agent
+
+有独立启动的 Capability Sandbox 服务时，可在 `agent.local.yaml` 设置 `capability_sandbox_url: "http://127.0.0.1:8787"`。在宿主 Agent 进程中设置 `CAPABILITY_SANDBOX_ADMIN_TOKEN` 为该网关的 `ADMIN_TOKEN`。真实委托使用 Capability Sandbox 的 `live` 模式。`mock` 模式只运行其固定销售报告流程。
+
+带上 `--conversation` 和 `--output-dir` 后，Agent 可以通过 `delegate_job` 委托执行并接收产物。
+
+```bash
+.venv/bin/agent-app --conversation sales-delegation \
+  --input examples/sales.csv --output-dir examples/output/delegation \
+  --task '请统计销售数据，交付一份名为 summary.json 的汇总。' --verbose
+```
+
+模型可以用 `bash` 在常用工作区亲自执行，也可以用 `delegate_job` 把目标、所需文件名和最多一个输入交给内置 Agent。委托直接从宿主传递输入，网关在委托工作目录中将它保存为 `input.csv`。Agent 下载任务声明的产物并保存到当前对话，模型收到任务状态和产物元数据。纯委托任务可以直接交付，恢复产物到 OpenSandbox 核验时才需要启动 OpenSandbox。固定报告模式 `--output` 使用原有的工作区导出流程。
+
+`delegation_wait_seconds` 默认是 120，含排队时间。等候结束时任务可能仍在运行，可以在同一对话用已有 `job_id` 继续收取。提交响应丢失时，CLI 会停下并提示到网关核对，避免重复提交。委托产物仍可通过 `--list-artifacts` 和 `--download-artifact` 管理。
 
 ## 测试
 
@@ -213,3 +200,7 @@ Docker 对话可以在空闲回收前复用容器。Docker 产物保存在原沙
 ```bash
 .venv/bin/python -m unittest discover -s tests -v
 ```
+
+## 项目来源
+
+Agent 主体基于 [mini-SWE-agent](https://github.com/SWE-agent/mini-swe-agent) 的 `04d809ceab9df28f9adaed044884180159172930`，通过 LiteLLM 调用模型。见 [MIT 许可证](LICENSE.md)。

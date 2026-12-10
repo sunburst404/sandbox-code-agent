@@ -46,16 +46,19 @@ class SandboxClient:
 
     def _request(
         self, method: str, path: str, body: bytes | None = None, *, content_type: str | None = None,
+        headers: dict[str, str] | None = None, response_limit: int = MAX_REPORT_BYTES,
     ) -> tuple[int, str, bytes]:
         """向本机服务发送请求，读取有大小上限的原始响应。"""
-        headers = {"Content-Type": content_type} if content_type else {}
+        headers = dict(headers or {})
+        if content_type:
+            headers["Content-Type"] = content_type
         try:
             with closing(HTTPConnection(self.host, self.port, timeout=self.timeout)) as connection:
                 connection.request(method, path, body=body, headers=headers)
                 with connection.getresponse() as response:
-                    data = response.read(MAX_REPORT_BYTES + 1)
-                    if len(data) > MAX_REPORT_BYTES:
-                        raise SandboxTransportError("沙箱响应超过 1 MiB")
+                    data = response.read(response_limit + 1)
+                    if len(data) > response_limit:
+                        raise SandboxTransportError(f"沙箱响应超过 {response_limit} 字节")
                     if response.length:
                         raise SandboxTransportError("沙箱响应不完整")
                     return response.status, response.headers.get_content_type(), data

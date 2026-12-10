@@ -28,7 +28,9 @@ class LocalEnvironment:
             return {"output": "", "returncode": -1, "exception_info": "未知工具或无效的命令参数"}
         cwd = cwd or self.config.cwd or os.getcwd()
         try:
-            result = _run(command, cwd, os.environ | self.config.env, timeout or self.config.timeout)
+            env = os.environ | self.config.env
+            env.pop("CAPABILITY_SANDBOX_ADMIN_TOKEN", None)
+            result = _run(command, cwd, env, timeout or self.config.timeout)
             output = {"output": result.stdout, "returncode": result.returncode, "exception_info": ""}
             if result.returncode < 0:
                 output["extra"] = {"sandbox_state": "terminated"}

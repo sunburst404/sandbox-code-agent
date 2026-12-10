@@ -14,17 +14,22 @@ def publish_local(sandbox, conversation: Conversation | None, filename: str, des
             input_path(destination.name)
         except ValueError as error:
             raise TaskFileError(f"产物文件名无效：{destination.name}") from error
-    content = sandbox.read_output_file(filename)
+    return publish_content(conversation, destination, sandbox.read_output_file(filename), on_published=on_published,
+                           trace=sandbox.trace, source={"session_id": sandbox.session_id} if sandbox.trace else None)
+
+
+def publish_content(conversation: Conversation | None, destination: Path, content: bytes, *, on_published=None,
+                    artifact_id: str | None = None, trace=None, source=None) -> dict:
     if conversation is None:
         save_report(destination, content)
         print(f"产物已保存：{destination}", flush=True)
         return {"filename": destination.name, "size_bytes": len(content), "saved": True}
-    artifact = conversation.publish_artifact(destination.name, content)
+    artifact = conversation.publish_artifact(destination.name, content, artifact_id=artifact_id)
     artifact_id = artifact["artifact_id"]
     if on_published is not None:
         on_published(artifact_id)
-    if sandbox.trace:
-        sandbox.trace("沙箱产物", {"session_id": sandbox.session_id, "conversation_id": conversation.id, **artifact})
+    if trace:
+        trace("沙箱产物", {**(source or {}), "conversation_id": conversation.id, **artifact})
     try:
         save_report(destination, content)
     except TaskFileError as error:

@@ -23,6 +23,8 @@ class JsonTrace:
         self.path = path
         self.events = []
         keys = {value for name, value in os.environ.items() if name.endswith("_API_KEY") and value}
+        if token := os.environ.get("CAPABILITY_SANDBOX_ADMIN_TOKEN"):
+            keys.add(token)
         keys.update(key for key in (api_key, opensandbox_api_key) if key)
         self.secrets = sorted(keys, key=len, reverse=True)
 

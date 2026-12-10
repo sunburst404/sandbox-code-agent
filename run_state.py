@@ -172,6 +172,6 @@ def resume_task(conversation: Conversation, *, retry_unknown: bool) -> dict:
     if not state:
         raise ConversationError("该对话没有可续跑的失败或中断任务")
     last_tool = state.get("last_tool")
-    if last_tool and last_tool["state"] == "started" and not retry_unknown:
+    if last_tool and last_tool["state"] == "started" and not last_tool.get("job_id") and not retry_unknown:
         raise ConversationError(f"上次工具 {last_tool['name']} 的结果未知。如确认允许重试，请使用 --resume --retry-unknown")
     return state
