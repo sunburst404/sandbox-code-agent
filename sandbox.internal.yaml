@@ -1,0 +1,42 @@
+# 从项目目录启动。模型配置只由宿主机读取。
+internal_agent:
+  enabled: true
+  image: agent-sandbox:internal
+  model_file: agent.local.yaml
+  step_limit: 20
+  max_model_calls: 25
+  max_concurrent_jobs: 2
+  task_timeout: 600
+  mcp:
+    enabled: true
+    timeout: 20
+    max_calls: 8
+    max_result_bytes: 32768
+    servers:
+      knowledge:
+        args: ["-I", "-m", "sandbox_server.knowledge_mcp", "examples/knowledge"]
+        allowed_tools: [list_documents, read_document]
+  web:
+    enabled: true
+    timeout: 30
+    max_calls: 5
+  packages:
+    enabled: true
+    timeout: 60
+    max_calls: 3
+    max_download_bytes: 33554432
+    cache_dir: ~/.cache/agent-app/wheels
+sandbox:
+  image: agent-sandbox:analysis
+  resources:
+    memory: 768m
+    cpus: 1
+    workspace_size: 128m
+  files:
+    max_file_size: 8388608
+    max_input_total: 33554432
+  lifecycle:
+    idle_ttl: 600
+    cleanup_interval: 10
+  execution:
+    timeout: 30

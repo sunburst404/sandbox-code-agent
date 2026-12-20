@@ -1,0 +1,23 @@
+server:
+  host: 127.0.0.1
+  port: 18089
+  database: ~/.local/state/agent-app/sandboxes.sqlite3
+sandbox:
+  image: python:3.12-slim
+  shell: /bin/bash
+  workdir: /workspace
+  resources:
+    memory: 256m
+    cpus: 0.5
+    pids_limit: 64
+    workspace_size: 128m
+  execution:
+    timeout: 5
+    kill_grace: 2
+    output_limit: 16384
+  files:
+    max_file_size: 8388608
+    max_input_total: 33554432
+  lifecycle:
+    idle_ttl: 300
+    cleanup_interval: 1

@@ -7,10 +7,14 @@ dist/
 .env
 .env.*
 /agent.local.yaml
-/opensandbox.local.toml
 /*-trace.json
 /examples/output/
 *.sqlite3
 *.sqlite3-*
 *.sqlite3.lock
 *.sqlite3.artifacts/
+
+Record.md
+REFACTOR_PLAN.md
+/sandbox.yaml
+/tests/

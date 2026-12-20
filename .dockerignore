@@ -1,0 +1,7 @@
+**
+!src/
+!src/sandbox_common/
+!src/sandbox_common/*.py
+!src/internal_agent/
+!src/internal_agent/*.py
+**/__pycache__/

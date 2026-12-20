@@ -1,0 +1,14 @@
+sandbox:
+  image: agent-sandbox:analysis
+  resources:
+    memory: 768m
+    cpus: 1
+    workspace_size: 128m
+  files:
+    max_file_size: 8388608
+    max_input_total: 33554432
+  lifecycle:
+    idle_ttl: 600
+    cleanup_interval: 10
+  execution:
+    timeout: 30
