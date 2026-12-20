@@ -18,3 +18,7 @@ Record.md
 REFACTOR_PLAN.md
 /sandbox.yaml
 /tests/
+
+# 本地学习笔记
+/README.local.md
+/docs/execution-flows.md
